@@ -29,6 +29,7 @@ class ZoomablePreviewImageView @JvmOverloads constructor(
 ) : ImageView(context, attrs, defStyleAttr) {
     var onCompareChanged: ((Boolean) -> Unit)? = null
     var onTransformChanged: (() -> Unit)? = null
+    var onSwipePhoto: ((Int) -> Unit)? = null
 
     var comparisonEnabled: Boolean = true
         set(value) {
@@ -286,9 +287,15 @@ class ZoomablePreviewImageView @JvmOverloads constructor(
                 if (index >= 0) { lastX = event.getX(index); lastY = event.getY(index) }
             }
             MotionEvent.ACTION_UP -> {
+                val dx = lastX - downX
+                val dy = lastY - downY
+                val swipeThreshold = 56f * resources.displayMetrics.density
+                val wasSwipe = moved && !multiTouchGesture && !comparing && zoom <= FIT_SNAP_ZOOM &&
+                    kotlin.math.abs(dx) >= swipeThreshold && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.4f
                 val wasTap = !moved && !multiTouchGesture && !comparing
                 finishGesture()
-                if (wasTap) performClick()
+                if (wasSwipe) onSwipePhoto?.invoke(if (dx < 0f) 1 else -1)
+                else if (wasTap) performClick()
             }
             MotionEvent.ACTION_CANCEL -> finishGesture()
         }

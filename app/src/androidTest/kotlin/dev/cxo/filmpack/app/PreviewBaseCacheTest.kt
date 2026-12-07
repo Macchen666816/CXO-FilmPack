@@ -7,25 +7,36 @@ import dev.cxo.filmpack.core.PostProcessSettings
 import java.util.concurrent.CancellationException
 
 class PreviewBaseCacheTest : AndroidTestCase() {
-    fun testPostDragsReuseFilmAndFinalMatchesDirectRender() {
+    fun testDevelopmentInvalidatesFilmAndUnchangedSettingsReuseIt() {
         val source=Bitmap.createBitmap(1200,800,Bitmap.Config.ARGB_8888).apply {eraseColor(0xff987654.toInt())}
         val cache=PreviewBaseCache();var calls=0
-        val base:(Bitmap)->Bitmap={input -> calls++;input.copy(Bitmap.Config.ARGB_8888,true).apply {eraseColor(0xff709050.toInt())}}
-        fun frame(interactive:Boolean,brightness:Int)=cache.frame("photo-film-100",source,interactive,false,{false},base,
-            {applyPostEditing(context,it,PostEditingSettings(PostProcessSettings(brightness=brightness))) {false}})
+        fun frame(interactive:Boolean,brightness:Int):Bitmap {
+            val development=PostProcessSettings(brightness=brightness)
+            // Mirror the product key boundary: development belongs to the film
+            // base, while changing output decoration can keep that base.
+            return cache.frame(Triple("photo-film",100,development),source,interactive,false,{false},
+                { input -> calls++; input.copy(Bitmap.Config.ARGB_8888,true).apply {
+                    eraseColor(0xff000000.toInt() or ((brightness+100)*0x010101))
+                } },{it})
+        }
         try {
             frame(false,0).recycle();assertEquals(1,calls)
-            for(value in listOf(-60,-30,0,30,60)) {
+            frame(true,0).recycle();assertEquals("Same settings reuse the finished film base",1,calls)
+            val values=listOf(-60,-30,10,30,60)
+            for(value in values) {
+                val before=calls
                 val small=frame(true,value)
-                assertEquals(640,small.width);small.recycle()
+                try {assertEquals(640,small.width);assertEquals(before+1,calls)} finally {small.recycle()}
             }
-            assertEquals("Post-only drags must not rerun film",1,calls)
+            val before=calls
             val final=frame(false,23)
-            val expected=base(source)
-            applyPostEditing(context,expected,PostEditingSettings(PostProcessSettings(brightness=23))) {false}
-            try {assertTrue(final.sameAs(expected));assertEquals(1200,final.width)} finally {final.recycle();expected.recycle()}
+            try {
+                assertEquals(before+1,calls);assertEquals(1200,final.width)
+                assertEquals(0xff7b7b7b.toInt(),final.getPixel(500,500))
+            } finally {final.recycle()}
+            frame(false,23).recycle();assertEquals(before+1,calls)
             val unchanged=frame(false,0)
-            try {assertEquals(0xff709050.toInt(),unchanged.getPixel(500,500))} finally {unchanged.recycle()}
+            try {assertEquals(0xff646464.toInt(),unchanged.getPixel(500,500))} finally {unchanged.recycle()}
         } finally {cache.close();source.recycle()}
     }
 

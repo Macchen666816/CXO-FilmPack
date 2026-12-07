@@ -5,6 +5,16 @@
             android:authorities="dev.cxo.filmpack.app.test.photos"
             android:exported="true"
             android:grantUriPermissions="true" />
+        <provider
+            android:name="dev.cxo.filmpack.app.BatchFixtureDocumentsProvider"
+            android:authorities="dev.cxo.filmpack.app.test.batch"
+            android:exported="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS"
+            android:grantUriPermissions="true" />
+        <activity
+            android:name="dev.cxo.filmpack.app.BatchFixtureGrantActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
         <uses-library android:name="android.test.runner" />
         <uses-library android:name="android.test.base" />
         <uses-library android:name="android.test.mock" />

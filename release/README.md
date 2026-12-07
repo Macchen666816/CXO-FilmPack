@@ -5,9 +5,30 @@
 | 变体 | 用途 | 版本 | 签名 |
 |---|---|---|---|
 | `debug` | 开发调试 | `defaultConfig` 里的值 | Android debug 证书 |
-| `stable` | **唯一发版线** | `1.0.1 / 33` | 本地长期密钥 |
+| `stable` | **唯一发版线** | `1.1.0 / 35` | 本地长期密钥 |
 
 `preview` 与 `publicBeta` 已于 2026-11-06 删除，对应的发布门槛任务一并移除（Git 提交 `a6b7ae3`）。现在构建不会因为资产清权、依赖许可或发布者记录而失败——**工程里不存在自设的发布门槛**。
+
+当前正式发布版本为 **1.1.0 / versionCode 35**，发布说明见 [1.1.0更新](../docs/releases/1.1.0.md)。本版包括图库、每图配方、照片多选批量导出、胶片前调整和RAW高光余量修复。
+
+同一生产APK已通过核心检查、lint（0错误/56警告）、61项模拟器用例与小屏手势导航14项重复/补充检查；随后在K40从1.0.1原位覆盖升级，77个不同真机用例通过。验收范围见 [前端审核](../docs/1.1.0-frontend-audit.md)与 [K40真机验收](../docs/1.1.0-k40-validation.md)，不将不同设备和重复检查相加。
+
+## 1.1.0 发布附件
+
+| 文件 | 用途 |
+|---|---|
+| `CXO-FilmPack-1.1.0.apk` | 正式签名四ABI通用包，Android8.0+；已内置颗粒资源 |
+| `native-grain8-v1.cxograinpack` | 源码构建所需资源，放入工程根目录的 `releases/`；普通用户只需APK |
+| `CXO-FilmPack-LibRaw-0.22.3-source.tar.gz` | 对应LibRaw第三方源码附件 |
+| `SHA256SUMS.txt` | 发布附件的SHA256校验值 |
+
+1.1.0 APK SHA256：
+
+```text
+63e602f83cc5d309a371cd78ce0f58b65080359a414a86d40c21962e316c82cd
+```
+
+保持已经验收的同一APK字节；重命名不影响hash，不应在上传前无故重新构建。正式签名从1.0.1/33直接覆盖升级到1.1.0/35，保留应用数据。
 
 ## 长期签名密钥
 
@@ -49,7 +70,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
 
 ## 版本号策略
 
-`stable` 的 `versionCode`／`versionName` 在 `app/build.gradle.kts` 的 `androidComponents.onVariants` 里设置，当前 `33 / 1.0.1`。每次发版把 `versionCode` 至少加一，否则同签名的旧版无法覆盖升级。
+`stable` 的 `versionCode`／`versionName` 在 `app/build.gradle.kts` 的 `androidComponents.onVariants` 里设置，当前正式版本为 `35 / 1.1.0`，上一个正式版本是 `33 / 1.0.1`；`34 / 1.0.2`为中间本地开发阶段，未单独发布。对外发布新版本时递增 `versionCode`，供系统和分发渠道识别版本顺序。Android Studio 默认运行的 `debug` 仍采用 `defaultConfig` 的历史预览版本号；验证正式版请在 Build Variants 选择 `stable`，或显式执行 `:app:assembleStable` 并安装对应APK。开发机同签名、同code的APK通常也可覆盖安装；低code升级受降级限制，换证书则会签名冲突。
 
 ## 迁移记录（已完成）
 
@@ -75,6 +96,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
 
 | 日期 | 变更 |
 |---|---|
+| 2026-12-07 | 1.1.0/35：图库、每图配方、批量处理、胶片前调整与RAW高光余量、零强度及可靠性修复；K40真机77项通过 |
 | 2026-11-06 | 1.0.1/33 修复 Apple ProRAW 导入及原版RAW显影/胶片色彩路线；K40、模拟器与同图DxO对照通过，版本保持不变 |
 | 2026-11-06 | 删除 `preview`／`publicBeta` 变体与两个发布门槛任务；K40 迁移完成；记录文件降级为纯证据 |
 | 2026-11-06 | 新增 `stable` 线、长期密钥、`1.0.0/32` 签名包 |

@@ -11,15 +11,19 @@ An Android photo editor for RAW development, film color, grain and finishing.
 ![Kotlin](https://img.shields.io/badge/Kotlin-NDK-967db4)
 [![License](https://img.shields.io/badge/License-Non--commercial-a57762)](LICENSE)
 
-**[Download 1.0.1](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.0.1)** · [简体中文](README.md) · [Release notes](docs/releases/1.0.1.md) · [Report an issue](https://github.com/Macchen666816/CXO-FilmPack/issues)
+**[Download 1.1.0](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0)** · [简体中文](README.md) · [Release notes](docs/releases/1.1.0.md) · [Report an issue](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
 </div>
 
 Develop camera RAW files or edit JPEG, PNG and HEIC on your Android device. Processing stays on your device; photos do not need to be uploaded.
 
+**1.1.0 · A library and batch workflow.** Import multiple photos, keep a separate recipe for each one, copy settings and export a selection. Exposure and color adjustments now run before film rendering, preserving available RAW highlight headroom.
+
+[Release notes](docs/releases/1.1.0.md) · [K40 validation](docs/1.1.0-k40-validation.md) (Chinese) · [Website](https://chenji.art/)
+
 ## RAW examples
 
-These comparisons come from CXO's actual RAW processing pipeline. Each group shows the same RAW file as **Original, Kodak Portra 400 and Kodak Elite Color 400**, in that order. Film strength is 100, with no additional grain or post-processing.
+These are preserved **1.0.1** examples from CXO's actual RAW pipeline. Each group shows the same RAW file as **Original, Kodak Portra 400 and Kodak Elite Color 400**, in that order. Film strength is 100, with no additional grain or adjustments. The editor screenshot below shows 1.1.0.
 
 ### Panasonic RAW · P1176257.RW2
 
@@ -36,23 +40,26 @@ These comparisons come from CXO's actual RAW processing pipeline. Each group sho
 ### The editor
 
 <p align="center">
-  <img src="docs/images/workbench.jpg" width="360" alt="CXO FilmPack editor with a Panasonic RAW photograph">
+  <img src="docs/images/workbench-1.1.0.jpg" width="360" alt="CXO FilmPack 1.1.0 with an actual RAW photograph, grouped adjustments and preview histogram">
 </p>
 
 ## Features
 
-- **Film colors:** 153 films and styles, with search, favorites, quick switching and adjustable strength.
+- **Library and batch editing:** select multiple photos from the gallery or files, keep individual recipes, copy / paste / synchronize settings and export each photo with its own edits.
+- **Film colors:** 153 films and styles, with search, favorites and strength from 0–200. Zero removes film rendering while keeping independent adjustments and grain.
 - **RAW development:** camera-linear data processed with camera calibration, white balance, color matrices and RAW film curves.
 - **Apple ProRAW:** an independent linear development path using the embedded DNG profile, followed by the RAW film core.
-- **Grain and adjustments:** 99 bundled grain types, exposure, contrast and other adjustments, plus edge effects.
-- **Preview and comparison:** interactive adjustments, press-and-hold comparison, pinch zoom and double-tap reset.
-- **Export:** JPEG at quality 1–100 or uncompressed RGB8 TIFF, at original or reduced dimensions.
+- **Grain and adjustments:** 99 bundled grain types. Exposure, white balance, color and curves run before film rendering; edge effects remain at the end. The panel groups controls into light, color, curves and edges.
+- **Preview and comparison:** fast interactive previews followed by a precise final frame; press-and-hold comparison, pinch zoom, double-tap reset, swipe navigation when unzoomed and an optional preview histogram.
+- **Export:** JPEG at quality 1–100 or uncompressed RGB8 TIFF, at original or reduced dimensions. Save directly to the system gallery on Android 10+, or choose a file destination.
 
 Photos are processed on the device and do not need to be uploaded to a server.
 
 ## Install
 
-Download the **1.0.1** APK from this repository's **Releases** page and allow installation from your chosen source. Users of the signed stable build can update in place and keep their app data.
+Download **CXO-FilmPack-1.1.0.apk** from the [1.1.0 Release](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) and allow installation from your chosen source. Users of the signed stable build can update in place and keep their app data.
+
+The APK includes the grain resources; no separate pack is needed to use the app. The library stores source locations and editing recipes. Keep the original files at their authorized locations: the library does not copy or back them up.
 
 High-resolution RAW files need free memory and storage. The first decode usually takes longer than subsequent film changes. Progress, timing and errors appear at the bottom of the editor.
 
@@ -67,15 +74,21 @@ High-resolution RAW files need free memory and storage. The first decode usually
 
 Actual import and export testing includes Panasonic S1RII / S9, Sony A7 IV and Nikon Z6 II. The calibration catalog contains 584 queryable camera profiles; compression mode, bit depth and adaptation rules still determine whether a particular file is supported. Missing adaptations produce an explicit unsupported message.
 
+The release APK is a four-ABI package containing `arm64-v8a`, `armeabi-v7a`, `x86` and `x86_64`; Android selects the matching ABI for each device. The K40 uses `arm64-v8a`. Version 1.1.0 was tested on the K40 and an ARM64 API 33 emulator. The other ABIs have build and packaging verification, but not equivalent device-runtime coverage.
+
 Exports are SDR sRGB. TIFF output is 8-bit RGB; 16-bit and HDR export are not available. Seven of the 153 film / style models are experimental.
 
-## What's new in 1.0.1
+## What's new in 1.1.0
 
-- Fixed Apple ProRAW DNG import failures.
-- Switched to linear ProRAW development and RAW film rendering, correcting visible color differences at import and after film selection.
-- Removed redundant interface captions while retaining progress, timing and error messages.
+- Added a persistent library, per-photo recipes, multi-photo selection and batch export, with copy / paste / synchronize settings.
+- Moved exposure, color and curves before film rendering. Fixed premature highlight clipping during camera RAW white-balance amplification.
+- Fixed residual film rendering at strength zero for RGB images, camera RAW and Apple ProRAW.
+- Improved interactive RAW previews while retaining full computation for the precise final frame and export.
+- Reworked the grouped adjustment panel, added a preview histogram and swipe navigation, and fixed hidden feedback, grain recipe paste, library recovery and gallery export cleanup.
 
-Regression testing on a K40 and an ARM64 emulator covered import, films, grain, adjustments, JPEG / TIFF export and cancellation. For IMG_3046, Original and Portra 400 achieved channel RMSE values of 0.30 and 0.39 / 255 against the native DxO output at matching coordinates in a common sRGB space. See the [1.0.1 technical record](docs/1.0.1-Apple-ProRAW.md) for the method, sample scope and remaining differences.
+**Validation:** 77 distinct tests passed on a physical K40, including an in-place upgrade from 1.0.1, actual RAW import and full-size system-gallery export. The ARM64 emulator passed 61 distinct tests, plus 14 repeated / supplementary small-screen gesture-navigation checks. Core checks passed; lint reported 0 errors and 56 warnings. See the [release notes](docs/releases/1.1.0.md), [frontend audit](docs/1.1.0-frontend-audit.md) and [K40 report](docs/1.1.0-k40-validation.md) (reports in Chinese).
+
+The Apple ProRAW / DxO comparison from 1.0.1 remains in the [historical technical record](docs/1.0.1-Apple-ProRAW.md). It does not establish color equivalence for every photo and setting in 1.1.0.
 
 ## Build and source layout
 

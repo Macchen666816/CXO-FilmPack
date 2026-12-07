@@ -157,7 +157,10 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstri
         p.use_camera_wb=1; p.use_auto_wb=0;
         p.output_color=0; p.output_bps=16;
         p.gamm[0]=1; p.gamm[1]=1;
-        p.no_auto_bright=1; p.bright=1; p.highlight=0;
+        p.no_auto_bright=1; p.bright=1; p.highlight=1;
+        // Normalize WB by its maximum, retaining highlights in the RGB16 carrier.
+        // The metadata scale restores the established camera units at render time,
+        // after user exposure has been applied and before any Q15 clipping.
         p.user_qual=3; p.half_size=0; p.user_flip=0;
         check(raw.open_file(in.c_str()),"RAW metadata"); probe.check();
         const auto sizes=raw.imgdata.sizes;
@@ -187,13 +190,20 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstri
             probe.check();
         }
         const auto &c=raw.imgdata.color;
-        char fields[1024];
+        double minimumPreMul = 1.0;
+        for (int channel = 0; channel < 4; ++channel) {
+            if (!(std::isfinite(c.pre_mul[channel]) && c.pre_mul[channel] > 0.0f))
+                throw std::runtime_error("Invalid camera white-balance scale");
+            minimumPreMul = std::fmin(minimumPreMul, double(c.pre_mul[channel]));
+        }
+        const double cameraLinearScale = 1.0 / minimumPreMul;
+        char fields[1200];
         std::snprintf(fields,sizeof(fields),
             "{\"width\":%d,\"height\":%d,\"orientation\":%d,\"rawBps\":%u,"
             "\"warnings\":%u,\"libraw\":\"0.22.3\",\"colorDomain\":\"camera_linear_rgb16\","
-            "\"black\":%u,\"maximumAfterProcess\":%u,\"dataMaximumAfterProcess\":%u,"
+            "\"cameraLinearEncoding\":\"wb_max_v2\",\"cameraLinearScale\":%.17g,\"black\":%u,\"maximumAfterProcess\":%u,\"dataMaximumAfterProcess\":%u,"
             "\"camMul\":[%.9g,%.9g,%.9g,%.9g],\"preMul\":[%.9g,%.9g,%.9g,%.9g],\"model\":\"",
-            w,h,orientation,bits,raw.imgdata.process_warnings,c.black,c.maximum,c.data_maximum,
+            w,h,orientation,bits,raw.imgdata.process_warnings,cameraLinearScale,c.black,c.maximum,c.data_maximum,
             c.cam_mul[0],c.cam_mul[1],c.cam_mul[2],c.cam_mul[3],c.pre_mul[0],c.pre_mul[1],c.pre_mul[2],c.pre_mul[3]);
         return env->NewStringUTF((std::string(fields)+model+"\",\"make\":\""+make+"\"}").c_str());
     } catch(const Cancelled &) {

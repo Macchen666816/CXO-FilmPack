@@ -5,7 +5,7 @@ import kotlin.math.*
 /** Independent CXO editing presets, not recovered DxO curves. */
 enum class ToneCurvePreset { LINEAR, SOFT_CONTRAST, STRONG_CONTRAST, MATTE }
 
-/** Output-referred creative controls. Temperature is relative, not RAW Kelvin.
+/** Pre-film creative controls. Temperature is relative, not RAW Kelvin.
  * Native FilmPack numeric equivalence has not been established. */
 data class PostProcessSettings(
     val exposureEv: Float = 0f, val brightness: Int = 0, val contrast: Int = 0,
@@ -24,20 +24,135 @@ data class PostProcessSettings(
         highlights == 0 && shadows == 0 && whites == 0 && blacks == 0 && curve == ToneCurvePreset.LINEAR
 }
 
-/** Immutable, thread-safe 65-cubed output sRGB LUT. Identity bypass is exact.
+/** Immutable, thread-safe 65-cubed perceptual editing LUT. Identity bypass is exact.
  * Preview/export share this transform; alpha is retained. This is CXO's first
  * independent implementation, not a recovered native development pipeline. */
 class PostProcessTransform(val settings: PostProcessSettings) {
-    private val grid = if (settings.isIdentity) FloatArray(0) else bake()
+    private val grid by lazy { if (settings.isIdentity) FloatArray(0) else bake() }
+    private val linearGrid by lazy { FloatArray(grid.size) { decode(grid[it]) } }
+
+    /** Encoded RGB16 input for the ordinary RGB film entry. */
+    fun applyRgb16InPlace(pixels: ShortArray) {
+        if (settings.isIdentity) return
+        require(pixels.size % 3 == 0)
+        val result = FloatArray(3)
+        for (i in pixels.indices step 3) {
+            sample((pixels[i].toInt() and 65535) * (64f / 65535f),
+                (pixels[i + 1].toInt() and 65535) * (64f / 65535f),
+                (pixels[i + 2].toInt() and 65535) * (64f / 65535f), grid, result)
+            for (c in 0..2) pixels[i + c] = (result[c] * 65535f).roundToInt().coerceIn(0, 65535).toShort()
+        }
+    }
+
+    private val rawGains by lazy {
+        val warmth = settings.temperature / 100.0
+        val tint = settings.tint / 100.0
+        val gains = doubleArrayOf(2.0.pow(.45 * warmth + .15 * tint),
+            2.0.pow(-.30 * tint), 2.0.pow(-.45 * warmth + .15 * tint))
+        val norm = .2126 * gains[0] + .7152 * gains[1] + .0722 * gains[2]
+        DoubleArray(3) { 2.0.pow(settings.exposureEv.toDouble()) * gains[it] / norm }
+    }
+    private val rawResidual by lazy {
+        cached(settings.copy(exposureEv = 0f, temperature = 0, tint = 0))
+    }
+
+    private class ScaledGains(val scaleBits: Long, val channels: Array<ShortArray>)
+    @Volatile private var scaledGains: ScaledGains? = null
+
+    private fun gainsFor(sourceScale: Double): Array<ShortArray> {
+        val bits = sourceScale.toRawBits()
+        scaledGains?.takeIf { it.scaleBits == bits }?.let { return it.channels }
+        return synchronized(this) {
+            scaledGains?.takeIf { it.scaleBits == bits }?.channels ?: run {
+                val gains = rawGains
+                val q15Scale = sourceScale * 32767.0
+                // Preserve the scalar multiplication order, clamp and ties-to-even
+                // rounding for every unsigned cache code. Folding q15Scale into
+                // gain before multiplying the code would change rounding edges.
+                val channels = Array(3) { c ->
+                    ShortArray(65536) { code ->
+                        val value = code * q15Scale * gains[c]
+                        Math.rint(value.coerceIn(0.0, 32767.0)).toInt().toShort()
+                    }
+                }
+                // Only one scale is retained per immutable settings transform.
+                // In-flight callers keep their own complete table after replacement.
+                ScaledGains(bits, channels).also { scaledGains = it }.channels
+            }
+        }
+    }
+
+    /** Scaled RGB16 cache -> Q15 film input. Restore decoder units, exposure and
+     * relative WB in Double before the first clamp. In particular, never restore
+     * headroom into a bounded Q15 buffer and then lower its exposure afterwards.
+     * sourceScale maps an unsigned cache code to normalized linear camera units.
+     */
+    fun applyScaledLinearRgb16ToQ15(source: ShortArray, destination: ShortArray, sourceScale: Double) {
+        require(source.size % 3 == 0 && destination.size == source.size)
+        require(sourceScale.isFinite() && sourceScale > 0.0)
+        if (source.isEmpty()) return
+        val gains = gainsFor(sourceScale)
+        for (i in source.indices step 3) {
+            destination[i] = gains[0][source[i].toInt() and 65535]
+            destination[i + 1] = gains[1][source[i + 1].toInt() and 65535]
+            destination[i + 2] = gains[2][source[i + 2].toInt() and 65535]
+        }
+        rawResidual.applyLinearQ15InPlace(destination)
+    }
+
+    /** Linear RAW Q15 input, before the native shoulder/film stage. The
+     * perceptual shaper is mathematical: no sRGB profile or 8-bit image is used.
+     * Values stay in the source linear RGB primaries (camera WB / ProPhoto).
+     */
+    fun applyLinearQ15InPlace(pixels: ShortArray) {
+        if (settings.isIdentity) return
+        require(pixels.size % 3 == 0)
+        val result = FloatArray(3)
+        val table = linearGrid
+        for (i in pixels.indices step 3) {
+            sample(linearCoordinates[pixels[i].toInt().coerceIn(0, 32767)],
+                linearCoordinates[pixels[i + 1].toInt().coerceIn(0, 32767)],
+                linearCoordinates[pixels[i + 2].toInt().coerceIn(0, 32767)], table, result)
+            for (c in 0..2) pixels[i + c] = (result[c] * 32767f).roundToInt().coerceIn(0, 32767).toShort()
+        }
+    }
+
+    companion object {
+        // Tables contain only settings-derived values and are never exposed or
+        // mutated. Sharing a transform lets scene statistics and preview/export
+        // use the same lazy 65³ tables. In particular, changing direct RAW EV/WB
+        // must not rebake an otherwise identical residual tone/color table.
+        // Keep the cache small: one encoded + linear table is about 6.3 MiB.
+        private val transforms = object : LinkedHashMap<PostProcessSettings, PostProcessTransform>(4, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PostProcessSettings, PostProcessTransform>?): Boolean = size > 4
+        }
+
+        @Synchronized
+        fun cached(settings: PostProcessSettings): PostProcessTransform =
+            transforms.getOrPut(settings) { PostProcessTransform(settings) }
+
+        private fun decode(x: Float): Float = if (x <= .04045f) x / 12.92f else ((x + .055f) / 1.055f).pow(2.4f)
+        private val linearCoordinates by lazy {
+            FloatArray(32768) { i ->
+                val x = i / 32767f
+                64f * if (x <= .0031308f) 12.92f * x else 1.055f * x.pow(1f / 2.4f) - .055f
+            }
+        }
+    }
+
     fun applyArgbInPlace(pixels: IntArray, count: Int = pixels.size) {
         require(count in 0..pixels.size)
         if (settings.isIdentity) return
-        for (i in 0 until count) pixels[i] = apply(pixels[i])
+        val result = FloatArray(3)
+        for (i in 0 until count) {
+            val pixel = pixels[i]
+            sample((pixel ushr 16 and 255) * (64f / 255f),
+                (pixel ushr 8 and 255) * (64f / 255f), (pixel and 255) * (64f / 255f), grid, result)
+            fun channel(c: Int) = (result[c] * 255f).roundToInt().coerceIn(0, 255)
+            pixels[i] = (pixel and -0x1000000) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
+        }
     }
-    private fun apply(pixel: Int): Int {
-        val rr=(pixel ushr 16 and 255)*(64f/255f)
-        val gg=(pixel ushr 8 and 255)*(64f/255f)
-        val bb=(pixel and 255)*(64f/255f)
+    private fun sample(rr: Float, gg: Float, bb: Float, table: FloatArray, result: FloatArray) {
         val r=min(rr.toInt(),63);val g=min(gg.toInt(),63);val b=min(bb.toInt(),63)
         val fr=rr-r;val fg=gg-g;val fb=bb-b
         val base=((r*65+g)*65+b)*3
@@ -53,11 +168,9 @@ class PostProcessTransform(val settings: PostProcessSettings) {
             else {p1=base+sb;p2=p1+sg;f1=fb;f2=fg;f3=fr}
         }
         val end=base+sr+sg+sb
-        fun channel(c:Int):Int {
-            val x=grid[base+c]+f1*(grid[p1+c]-grid[base+c])+f2*(grid[p2+c]-grid[p1+c])+f3*(grid[end+c]-grid[p2+c])
-            return (x*255f).roundToInt().coerceIn(0,255)
+        for (c in 0..2) {
+            result[c] = (table[base+c]+f1*(table[p1+c]-table[base+c])+f2*(table[p2+c]-table[p1+c])+f3*(table[end+c]-table[p2+c])).coerceIn(0f,1f)
         }
-        return (pixel and -0x1000000) or (channel(0) shl 16) or (channel(1) shl 8) or channel(2)
     }
 
     private fun bake(): FloatArray {

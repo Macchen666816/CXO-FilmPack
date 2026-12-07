@@ -11,15 +11,19 @@ Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
 ![Kotlin](https://img.shields.io/badge/Kotlin-NDK-967db4)
 [![License](https://img.shields.io/badge/许可-禁止商用-a57762)](LICENSE)
 
-**[下载 1.0.1](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.0.1)** · [English](README.en.md) · [更新记录](docs/releases/1.0.1.md) · [反馈问题](https://github.com/Macchen666816/CXO-FilmPack/issues)
+**[下载 1.1.0](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0)** · [English](README.en.md) · [更新记录](docs/releases/1.1.0.md) · [反馈问题](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
 </div>
 
 在 Android 上给照片加入胶片色彩与颗粒。从相机 RAW 开始显影，也可以直接编辑 JPEG、PNG 和 HEIC。照片在设备上处理，无需上传。
 
+**1.1.0 · 图库与批量工作流**：导入多张照片，每张保留自己的设置；选中照片后复制配方、批量保存。曝光与色彩调整在胶片之前生效，RAW 调整保留可用高光余量。
+
+[版本更新](docs/releases/1.1.0.md) · [K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/)
+
 ## RAW 效果展示
 
-以下对照由 CXO 的实际 RAW 处理管线生成。每组使用同一张 RAW，依次展示 **Original、Kodak Portra 400、Kodak Elite Color 400**；胶片强度为 100，未额外添加颗粒或后处理。
+以下保留 **1.0.1** 的实际 RAW 渲染示例，展示同一张 RAW 的 **Original、Kodak Portra 400、Kodak Elite Color 400**；胶片强度为 100，未额外添加颗粒或后处理。1.1.0 的工作台截图见下方，使用 ARM64 模拟器打开实际 S9 RAW。
 
 ### Panasonic RAW · P1176257.RW2
 
@@ -36,23 +40,26 @@ Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
 ### 编辑界面
 
 <p align="center">
-  <img src="docs/images/workbench.jpg" width="360" alt="使用 Panasonic RAW 的 CXO FilmPack 编辑工作台">
+  <img src="docs/images/workbench-1.1.0.jpg" width="360" alt="CXO FilmPack 1.1.0：实际 RAW 照片、分组调整与预览直方图">
 </p>
 
 ## 可以做什么
 
-- **胶片色彩**：153 项胶片与风格，支持搜索、收藏、横向切换和强度调整。
+- **图库与批量**：从相册或文件选择多张照片，每张独立保存设置；复制、粘贴或同步配方，按各图设置批量导出。
+- **胶片色彩**：153 项胶片与风格，支持搜索、收藏、横向切换和 0–200 强度调整；0 为无胶片效果，独立调整与颗粒仍然保留。
 - **RAW 显影**：保留相机线性数据，结合机身标定、白平衡、色彩矩阵与 RAW 胶片曲线处理。
 - **Apple ProRAW**：使用 DNG 内嵌 profile，进入独立的线性显影路径，再接 RAW 胶片核心。
-- **颗粒与后处理**：99 种内置颗粒，可调整曝光、对比度等参数，并加入边缘效果。
-- **预览与比较**：实时调整、按住比较原图、捏合缩放、双击复位。
-- **保存**：JPEG（质量 1–100）或无压缩 RGB8 TIFF，可保留原尺寸或缩小输出。
+- **颗粒与调色**：99 种内置颗粒；曝光、白平衡、色彩与曲线在胶片之前处理，边缘效果留在输出末端。后处理面板按光效、颜色、曲线和边缘分组。
+- **预览与比较**：调整时快速预览，松手后生成精确终帧；按住比较原图、捏合缩放、双击复位，未缩放时左右滑动切图，可显示预览直方图。
+- **保存**：JPEG（质量 1–100）或无压缩 RGB8 TIFF，可保留原尺寸或缩小输出；Android 10+ 可直接保存到系统相册，也可选择文件目录。
 
 照片在设备上处理，不需要上传到服务器。
 
 ## 安装
 
-在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.0.1) 下载 **1.0.1** 的 APK，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
+在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) 下载 **CXO-FilmPack-1.1.0.apk**，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
+
+APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原图位置和编辑配方，原文件需保留在授权位置；它不会复制或备份原图。
 
 建议在内存和存储空间充足时处理高像素 RAW。首次解码通常比后续切换胶片耗时，底部会显示处理进度、耗时和错误信息。
 
@@ -67,15 +74,21 @@ Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
 
 已进行实拍导入与导出验证的相机包括 Panasonic S1RII / S9、Sony A7 IV 和 Nikon Z6 II。标定目录可查询 584 个机身 profile，具体文件仍受压缩模式、位深和适配规则限制。缺少适配时会提示暂不支持。
 
+正式 APK 是四 ABI 通用包，实际包含 `arm64-v8a`、`armeabi-v7a`、`x86` 和 `x86_64`，Android 会按设备自动选择对应 ABI。K40 使用 `arm64-v8a`；1.1.0 在 K40 和 ARM64 API 33 模拟器完成回归，其他 ABI 完成构建与打包验证，尚未完成同等设备运行验收。
+
 导出为 SDR sRGB；TIFF 为 8 位 RGB，不提供 16 位或 HDR 输出。153 项胶片与风格中有 7 项实验模型。
 
-## 1.0.1 更新
+## 1.1.0 更新
 
-- 修复 Apple ProRAW DNG 无法导入的问题。
-- 改为 ProRAW 线性显影与 RAW 胶片路径，修正导入和选胶片后的明显色差。
-- 精简界面说明文字，保留进度、耗时和错误显示。
+- 新增持久图库、每图配方、照片多选与批量导出；支持复制、粘贴和同步编辑设置。
+- 曝光、色彩和曲线调整移到胶片之前；修复相机 RAW 白平衡放大时过早截平高光的问题。
+- 修复胶片强度 0 仍残留效果；普通图片、相机 RAW 和 Apple ProRAW 均使用各自无胶片底图。
+- 优化 RAW 调整预览，松手后的精确终帧与导出仍走完整计算。
+- 重构分组后处理面板，新增直方图与滑动切图；修复错误和耗时隐藏、颗粒配方粘贴、图库恢复和相册失败清理等问题。
 
-K40 和 ARM64 模拟器已完成导入、胶片、颗粒、后处理、JPEG / TIFF 保存与取消处理回归。IMG_3046 的 Original 与 Portra 400 对照原版 DxO，在同坐标、共同 sRGB 空间中的通道 RMSE 分别为 0.30 和 0.39 / 255。完整方法、样本范围与剩余差异见 [1.0.1 技术记录](docs/1.0.1-Apple-ProRAW.md)。
+**验收**：K40 真机 77 个不同用例通过，含从 1.0.1 覆盖升级、实际 RAW 导入与原尺寸相册导出。ARM64 模拟器 61 个不同用例通过，另有小屏手势导航 14 项重复/补充检查；核心检查通过，lint 0 错误、56 警告。详见 [更新说明](docs/releases/1.1.0.md)、[前端审核](docs/1.1.0-frontend-audit.md)和 [K40 真机记录](docs/1.1.0-k40-validation.md)。
+
+1.0.1 的 Apple ProRAW 与 DxO 色彩对照保留在 [历史技术记录](docs/1.0.1-Apple-ProRAW.md)，不作为 1.1.0 全部设置与照片的色彩一致性结论。
 
 ## 构建与项目结构
 

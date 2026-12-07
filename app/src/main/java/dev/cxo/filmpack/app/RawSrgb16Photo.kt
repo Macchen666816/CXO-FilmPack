@@ -187,6 +187,7 @@ internal class RawCameraLinear16Photo private constructor(
     val dataMaximumAfterProcess: Int,
     val camMul: FloatArray,
     val preMul: FloatArray,
+    val cameraLinearScale: Double,
     /** Identifies this immutable decoded cache, including reimports of the same URI. */
     internal val decodeId: String,
 ) : Closeable {
@@ -241,11 +242,21 @@ internal class RawCameraLinear16Photo private constructor(
                 require(a.length() == 4)
                 return FloatArray(4) { a.getDouble(it).toFloat().also { value -> require(value.isFinite()) } }
             }
+            val cameraLinearScale = when (metadata.optString("cameraLinearEncoding")) {
+                "" -> 1.0.also {
+                    require(!metadata.has("cameraLinearScale")) { "Missing camera-linear encoding" }
+                }
+                "wb_max_v2" -> metadata.getDouble("cameraLinearScale").also {
+                    require(it.isFinite() && it >= 1.0) { "Invalid camera-linear scale" }
+                }
+                else -> error("Unsupported camera-linear encoding")
+            }
             return RawCameraLinear16Photo(
                 rgbFile, width, height, metadata.optInt("orientation", 1).coerceIn(1, 8),
                 metadata.optString("model"), metadata.optString("make"), rawBps, black,
                 maximum, dataMaximum,
                 floats("camMul"), floats("preMul"),
+                cameraLinearScale,
                 metadata.optString("decodeId", rgbFile.absolutePath),
             )
         }

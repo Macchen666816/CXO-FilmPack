@@ -1,6 +1,7 @@
 package dev.cxo.filmpack.app
 
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import android.app.AlertDialog
@@ -10,6 +11,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.content.res.Configuration
 import android.os.Build
+import android.provider.DocumentsContract
 import android.view.MotionEvent
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -24,6 +26,9 @@ import dev.cxo.filmpack.app.ui.catalogWindow
 import dev.cxo.filmpack.app.ui.catalogSheet
 import dev.cxo.filmpack.app.ui.EditorIcon
 import dev.cxo.filmpack.app.ui.FilmCard
+import dev.cxo.filmpack.app.ui.LibraryGridAdapter
+import dev.cxo.filmpack.app.ui.EditorFilmstripTile
+import dev.cxo.filmpack.app.ui.HistogramOverlayView
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -51,10 +56,10 @@ class MainActivity : ComponentActivity() {
     private val previewGeneration = AtomicInteger()
     private val previewBarrier = AtomicInteger()
     private val previewBaseCache = PreviewBaseCache() // worker-owned
-    private data class PreviewKey(val image: Int, val film: String, val intensity: Int, val grain: GrainSettings)
+    private data class PreviewKey(val image: Int, val film: String, val intensity: Int, val grain: GrainSettings, val development: PostProcessSettings)
     private data class PreviewRequest(val generation: Int, val barrier: Int, val key: PreviewKey,
         val source: Bitmap, val film: FilmChoice, val uri: Uri?, val metadata: PhotoGrainPreview?,
-        val post: PostEditingSettings, val interactive: Boolean)
+        val post: PostEditingSettings, val interactive: Boolean, val preciseAfter: Boolean = false)
     private var pendingPreview: PreviewRequest? = null
     private var previewTaskRunning = false
     private var previewInteraction = false
@@ -96,14 +101,89 @@ class MainActivity : ComponentActivity() {
     private var postModuleView: View? = null
     private var postPanel: PostSettingsPanel? = null
     private var filmModuleView: View? = null
+    private var grainModuleView: View? = null
+    private var grainSummaryLabel: TextView? = null
     private lateinit var filmModuleButton: CatalogGlassButton
+    private lateinit var grainModuleButton: CatalogGlassButton
     private lateinit var postModuleButton: CatalogGlassButton
+    private var editorStatusOverlay: LinearLayout? = null
+    private var startupFailure: String? = null
+    private var filmstripVisible = false
+    private var histogramUserEnabled = false
+    private var histogramView: HistogramOverlayView? = null
+    private val histogramGeneration = AtomicInteger()
     private var grainPreview: PhotoGrainPreview? = null
     private var pendingExportGrain = GrainSettings()
     private var pendingExportPreview: PhotoGrainPreview? = null
+    private var pendingBatchItems = emptyList<BatchPhotoItem>()
+    private var pendingExportTargetPhotos = emptyList<LibraryPhoto>()
+    private var batchExporting = false
+    private var lastBatchPercent = 0
+    private var batchResultDialog: AlertDialog? = null
+    private var importSourceDialog: AlertDialog? = null
+    private var recipeMenuDialog: AlertDialog? = null
+    private var copyMaskDialog: AlertDialog? = null
+    private var batchProgressDialog: AlertDialog? = null
+    private var batchProgressThumb: ImageView? = null
+    private var batchProgressTitle: TextView? = null
+    private var batchProgressDetail: TextView? = null
+    private var batchProgressBar: ProgressBar? = null
+    private var batchProgressStats: TextView? = null
+    private var batchProgressCancel: CatalogGlassButton? = null
+    private var batchProgressFailureScroll: ScrollView? = null
+    private var batchProgressFailureText: TextView? = null
+    private var batchCancelArmed = false
     private var importingPack = false
     private val packCancelled = AtomicBoolean()
     private val preferences by lazy { getSharedPreferences("photo-settings",MODE_PRIVATE) }
+
+    // Lightroom-style persistent photo library state
+    private lateinit var libraryStore: PhotoLibraryStore
+    private val libraryPhotos = mutableListOf<LibraryPhoto>()
+    private val libraryThumbs = linkedMapOf<String, Bitmap>()
+    private val libraryThumbLoading = mutableSetOf<String>()
+    private val thumbExecutor = Executors.newSingleThreadExecutor()
+    private val histogramExecutor = Executors.newSingleThreadExecutor()
+    private var libraryLoadFailure: String? = null
+    private var librarySaveFailure: String? = null
+    private var libraryRecoveryDialog: AlertDialog? = null
+    private var inEditor = false
+    private var activePhotoId: String? = null
+    private var multiSelectMode = false
+    private val selectedPhotoIds = linkedSetOf<String>()
+    private var copiedRecipe: PhotoRecipe? = null
+    private var copiedMask = CopySettingsMask()
+    private var safTreeUri: Uri? = null
+    private var safTreeLabel: String = ""
+    private var safPickerForSettingsOnly = false
+    private var safPickerLabelView: TextView? = null
+    private var libraryAdapter: LibraryGridAdapter? = null
+
+    private lateinit var libraryContainer: LinearLayout
+    private lateinit var editorContainer: LinearLayout
+    private lateinit var librarySubtitle: TextView
+    private lateinit var librarySelectButton: CatalogGlassButton
+    private lateinit var libraryImportButton: CatalogGlassButton
+    private lateinit var librarySelectDoneButton: CatalogGlassButton
+    private lateinit var librarySelectAllButton: CatalogGlassButton
+    private lateinit var libraryHeaderNormal: LinearLayout
+    private lateinit var libraryHeaderSelect: LinearLayout
+    private lateinit var librarySelectTitle: TextView
+    private lateinit var libraryClipboardBar: LinearLayout
+    private lateinit var libraryClipboardLabel: TextView
+    private lateinit var libraryGrid: GridView
+    private lateinit var libraryEmptyState: LinearLayout
+    private lateinit var libraryMultiActionBar: LinearLayout
+    private lateinit var libraryPasteButton: CatalogGlassButton
+    private lateinit var libraryBatchExportButton: CatalogGlassButton
+    private lateinit var libraryRemoveButton: CatalogGlassButton
+
+    private lateinit var editorHeaderTitle: TextView
+    private lateinit var editorHeaderSubtitle: TextView
+    private lateinit var editorBackButton: CatalogGlassButton
+    private lateinit var editorRecipeButton: CatalogGlassButton
+    private lateinit var editorFilmstripScroll: HorizontalScrollView
+    private lateinit var editorFilmstripRow: LinearLayout
 
     private lateinit var photo: ZoomablePreviewImageView
     private lateinit var placeholder: TextView
@@ -139,13 +219,49 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        libraryStore = PhotoLibraryStore(applicationContext)
+        libraryPhotos.clear()
+        try {
+            libraryPhotos.addAll(libraryStore.load())
+        } catch (failure: Exception) {
+            libraryLoadFailure = failure.message ?: "无法读取图库"
+        }
+        safTreeUri = preferences.getString("export.safTreeUri", null)?.let(Uri::parse)
+        safTreeLabel = preferences.getString("export.safTreeLabel", "") ?: ""
+        histogramUserEnabled = preferences.getBoolean("editor.histogramEnabled", false)
         restoredFilmToken = savedInstanceState?.getString("film")
         restoredIntensity = savedInstanceState?.getInt("intensity", 100)?.coerceIn(0, 200) ?: 100
         intensity = restoredIntensity
         grainSettings = GrainSettings.read(preferences)
         postSettings = PostEditingSettings.read(preferences)
         val restoredUri = savedInstanceState?.getString("uri")?.let(Uri::parse)
+        inEditor = savedInstanceState?.getBoolean("inEditor", restoredUri != null) ?: (restoredUri != null)
+        activePhotoId = savedInstanceState?.getString("activePhotoId")
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    exporting -> return
+                    inEditor -> showLibrary()
+                    multiSelectMode -> exitMultiSelect()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
         buildUi()
+        val restoredLibraryWarning = libraryStore.takeLoadWarning()
+        window.decorView.post {
+            if (!destroyed) {
+                if (libraryLoadFailure != null) showLibraryRecovery()
+                else restoredLibraryWarning?.let {
+                    AlertDialog.Builder(this).setTitle("图库已恢复").setMessage(it)
+                        .setPositiveButton("知道了", null).show()
+                }
+            }
+        }
         status.text = "正在准备胶片与内置颗粒…"
         updateControls()
         worker.execute {
@@ -162,21 +278,40 @@ class MainActivity : ComponentActivity() {
                         films = available
                         grainIdentifiers = installedGrains
                         selectedFilm = films.firstOrNull { it.token == restoredFilmToken }
-                            ?: films.firstOrNull {
-                                it.name.contains("Portra", true) && it.name.contains("400")
-                            } ?: films.firstOrNull()
+                            ?: defaultFilm()
                         status.text = if (films.isEmpty()) "没有可用的胶片效果。"
                             else if (grainResult.isFailure) "内置颗粒准备失败：${grainResult.exceptionOrNull()?.message}"
                             else ""
+                        startupFailure = status.text.toString().takeIf { it.isNotBlank() }
                         updateControls()
-                        if (restoredUri != null && selectedFilm != null) loadPhoto(restoredUri)
+                        refreshLibraryUi()
+                        if (restoredUri != null && selectedFilm != null && libraryLoadFailure == null) {
+                            val existing = libraryPhotos.firstOrNull { it.id == activePhotoId }
+                                ?: libraryPhotos.firstOrNull { it.uriString == restoredUri.toString() }
+                            if (existing != null) openLibraryPhoto(existing) else loadPhoto(restoredUri)
+                        }
                     }
                 }
-            } catch (_: Exception) {
-                runOnUiThread { if (!destroyed) status.text = "胶片加载失败，请重新打开应用。" }
+            } catch (failure: Exception) {
+                runOnUiThread { if (!destroyed) {
+                    startupFailure = "胶片加载失败：${failure.message ?: "请检查可用存储空间"}"
+                    status.text = startupFailure
+                    updateControls()
+                } }
             }
         }
     }
+
+    private fun defaultFilm(): FilmChoice? =
+        films.firstOrNull { it.name.contains("Portra", true) && it.name.contains("400") } ?: films.firstOrNull()
+
+    private fun filmForToken(token: String?): FilmChoice? =
+        token?.takeIf { it.isNotBlank() }?.let { t -> films.firstOrNull { it.token == t } } ?: defaultFilm()
+
+    private fun filmShortName(token: String?): String? =
+        token?.takeIf { it.isNotBlank() }?.let { t ->
+            films.firstOrNull { it.token == t }?.name?.replace("Fujifilm ", "")?.replace("Kodak ", "")
+        }
 
     private fun buildUi() {
         window.statusBarColor = EditorPalette.background
@@ -185,41 +320,230 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 30) window.setDecorFitsSystemWindows(false)
         glassEnvironment = CatalogGlassEnvironment(); filmCards.clear(); stripTokens = emptyList(); stripSelectionToken = null
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren=false;clipToPadding=false
-            setPadding(0,0,0,0)
+        val container = FrameLayout(this).apply {
+            clipChildren = false; clipToPadding = false
+            setBackgroundColor(EditorPalette.background)
             setOnApplyWindowInsetsListener { view, insets ->
                 if (Build.VERSION.SDK_INT >= 30) {
                     val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    view.setPadding(bars.left,bars.top,bars.right,bars.bottom)
+                    view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 } else {
-                    view.setPadding(insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
-                        insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+                    view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
                 }
                 insets
             }
         }
-        val header = FrameLayout(this).apply { tag="editor_header";clipChildren=false;clipToPadding=false }
-        val headerRow = LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false;setPadding(dp(14),0,dp(14),0) }
-        importButton = button("", "import_photo") { choosePhoto() }.apply {
-            contentDescription="导入照片"; icon(this,"open")
+
+        // ==================== 1. LIBRARY GRID SCREEN (Lightroom Library) ====================
+        libraryContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "library_screen"
+            clipChildren = false; clipToPadding = false
+            background = EditorPalette.agedSurface()
         }
-        headerRow.addView(importButton,LinearLayout.LayoutParams(dp(80),dp(64)))
-        headerRow.addView(LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
-            addView(label("CXO FilmPack",18f,EditorPalette.text).apply {
-                typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);letterSpacing=.025f
+        val libraryHeader = FrameLayout(this).apply {
+            tag = "library_header"; clipChildren = false; clipToPadding = false
+        }
+        libraryHeaderNormal = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false
+            setPadding(dp(14), 0, dp(14), 0)
+            val titleCol = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
+                addView(label("CXO FilmPack", 19f, EditorPalette.text).apply {
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); letterSpacing = .025f
+                })
+                librarySubtitle = label("THE FILM WORKROOM", 9f, EditorPalette.muted).apply {
+                    tag = "library_subtitle"; letterSpacing = .14f; setPadding(0, dp(2), 0, 0)
+                }
+                addView(librarySubtitle)
+            }
+            addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+            librarySelectButton = button("选择", "library_select") { enterMultiSelect(null) }.apply {
+                contentDescription = "多选图库照片"
+            }
+            addView(librarySelectButton, LinearLayout.LayoutParams(dp(84), dp(58)).apply { marginEnd = dp(4) })
+            libraryImportButton = CatalogGlassButton(this@MainActivity, glassEnvironment, true).apply {
+                text = "导入"; tag = "library_import"; contentDescription = "导入照片到图库"
+                icon(this, "plus", EditorPalette.background)
+                setOnClickListener { showImportSourceSheet() }
+            }
+            addView(libraryImportButton, LinearLayout.LayoutParams(dp(118), dp(58)))
+        }
+        libraryHeaderSelect = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; clipChildren = false; clipToPadding = false
+            setPadding(dp(14), 0, dp(14), 0)
+            visibility = View.GONE
+            librarySelectDoneButton = button("完成", "library_select_done") { exitMultiSelect() }
+            addView(librarySelectDoneButton, LinearLayout.LayoutParams(dp(84), dp(58)))
+            librarySelectTitle = label("已选 0 张", 16f, EditorPalette.text).apply {
+                tag = "library_select_title"; gravity = Gravity.CENTER
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            addView(librarySelectTitle, LinearLayout.LayoutParams(0, -2, 1f))
+            librarySelectAllButton = button("全选", "library_select_all") { toggleSelectAll() }
+            addView(librarySelectAllButton, LinearLayout.LayoutParams(dp(96), dp(58)))
+        }
+        libraryHeader.addView(libraryHeaderNormal, FrameLayout.LayoutParams(-1, -1))
+        libraryHeader.addView(libraryHeaderSelect, FrameLayout.LayoutParams(-1, -1))
+        libraryContainer.addView(libraryHeader, LinearLayout.LayoutParams(-1, dp(64)))
+
+        libraryClipboardBar = LinearLayout(this).apply {
+            tag = "library_clipboard_bar"
+            gravity = Gravity.CENTER_VERTICAL
+            background = EditorPalette.rounded(0x38352820, dp(12).toFloat(), 0x44D9B780)
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+            libraryClipboardLabel = label("", 11f, EditorPalette.accent).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            addView(libraryClipboardLabel, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(TextView(this@MainActivity).apply {
+                text = "清除"; textSize = 11f; setTextColor(EditorPalette.muted)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener { copiedRecipe = null; refreshLibraryUi() }
             })
-            addView(label("THE FILM WORKROOM",8f,EditorPalette.muted).apply {letterSpacing=.19f;setPadding(0,dp(3),0,0)})
-        },LinearLayout.LayoutParams(0,-2,1f).apply {marginStart=dp(4)})
+        }
+        libraryContainer.addView(libraryClipboardBar, LinearLayout.LayoutParams(-1, -2).apply {
+            setMargins(dp(14), dp(2), dp(14), dp(6))
+        })
+
+        val libraryContent = FrameLayout(this).apply { clipChildren = false; clipToPadding = false }
+        libraryGrid = GridView(this).apply {
+            tag = "library_grid"
+            numColumns = if (landscape) 4 else 3
+            horizontalSpacing = dp(6)
+            verticalSpacing = dp(6)
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            clipToPadding = false
+            setPadding(dp(12), dp(6), dp(12), dp(100))
+            isVerticalScrollBarEnabled = false
+            setOnItemClickListener { _, _, position, _ ->
+                val item = libraryPhotos.getOrNull(position) ?: return@setOnItemClickListener
+                if (multiSelectMode) {
+                    togglePhotoSelection(item.id)
+                } else {
+                    openLibraryPhoto(item)
+                }
+            }
+            setOnItemLongClickListener { _, _, position, _ ->
+                val item = libraryPhotos.getOrNull(position) ?: return@setOnItemLongClickListener false
+                if (!multiSelectMode) {
+                    enterMultiSelect(item.id)
+                    true
+                } else {
+                    togglePhotoSelection(item.id)
+                    true
+                }
+            }
+        }
+        libraryAdapter = LibraryGridAdapter(
+            context = this,
+            photosProvider = { libraryPhotos },
+            thumbProvider = { photo -> requestLibraryThumbnail(photo) },
+            filmNameProvider = { token -> filmShortName(token) },
+            multiSelectProvider = { multiSelectMode },
+            selectedIdsProvider = { selectedPhotoIds },
+        )
+        libraryGrid.adapter = libraryAdapter
+        libraryContent.addView(libraryGrid, FrameLayout.LayoutParams(-1, -1))
+
+        libraryEmptyState = LinearLayout(this).apply {
+            tag = "library_empty"
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(40))
+            addView(label("◎", 34f, EditorPalette.accent).apply { gravity = Gravity.CENTER })
+            addView(label("胶片暗房工作台", 20f, EditorPalette.text).apply {
+                gravity = Gravity.CENTER; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(0, dp(12), 0, dp(6))
+            })
+            addView(label("导入单张或多张照片，独立调色、复制/粘贴设置\n支持 RAW · ProRAW · JPEG · PNG · HEIC", 13f, EditorPalette.muted).apply {
+                gravity = Gravity.CENTER; setLineSpacing(dp(5).toFloat(), 1f)
+                setPadding(0, 0, 0, dp(24))
+            })
+            addView(CatalogGlassButton(this@MainActivity, glassEnvironment, true).apply {
+                text = "从相册导入照片"; tag = "empty_import_album"
+                setOnClickListener { launchImportPhotos(fromFiles = false) }
+            }, LinearLayout.LayoutParams(dp(240), dp(64)).apply { bottomMargin = dp(8) })
+            addView(button("从文件导入（RAW 等）", "empty_import_files") {
+                launchImportPhotos(fromFiles = true)
+            }, LinearLayout.LayoutParams(dp(240), dp(60)))
+        }
+        libraryContent.addView(libraryEmptyState, FrameLayout.LayoutParams(-1, -1))
+
+        libraryMultiActionBar = LinearLayout(this).apply {
+            tag = "library_multi_bar"
+            gravity = Gravity.CENTER_VERTICAL
+            background = EditorPalette.agedSurface()
+            elevation = dp(12).toFloat()
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            visibility = View.GONE
+            libraryPasteButton = button("粘贴设置", "library_paste") { pasteSettingsToSelected() }.apply {
+                icon(this, "paste"); maxLines = 1
+            }
+            addView(libraryPasteButton, LinearLayout.LayoutParams(0, dp(60), 1f).apply { marginEnd = dp(6) })
+            libraryBatchExportButton = CatalogGlassButton(this@MainActivity, glassEnvironment, true).apply {
+                text = "导出"; tag = "library_export"
+                icon(this, "export", EditorPalette.background)
+                setOnClickListener { startBatchExportForSelected() }
+            }
+            addView(libraryBatchExportButton, LinearLayout.LayoutParams(0, dp(60), 1.15f).apply { marginEnd = dp(6) })
+            libraryRemoveButton = button("移除", "library_remove") { removeSelectedFromLibrary() }.apply {
+                icon(this, "trash"); maxLines = 1
+            }
+            addView(libraryRemoveButton, LinearLayout.LayoutParams(dp(96), dp(60)))
+        }
+        libraryContent.addView(libraryMultiActionBar, FrameLayout.LayoutParams(-1, dp(78), Gravity.BOTTOM))
+        libraryContainer.addView(libraryContent, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // ==================== 2. EDITOR SCREEN (Lightroom Loupe View) ====================
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "editor_screen"
+            clipChildren=false;clipToPadding=false
+        }
+        editorContainer = root
+        val header = FrameLayout(this).apply { tag="editor_header";clipChildren=false;clipToPadding=false }
+        val headerRow = LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false;setPadding(dp(8),0,dp(8),0) }
+        editorBackButton = button("", "editor_back_library") { showLibrary() }.apply {
+            contentDescription = "返回图库"; icon(this, "back")
+        }
+        importButton = editorBackButton
+        headerRow.addView(editorBackButton, LinearLayout.LayoutParams(dp(70), dp(54)))
+        val headerTitleBox = LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+            isClickable=true; isFocusable=true
+            setOnClickListener {
+                if (libraryPhotos.size > 1) {
+                    filmstripVisible = !filmstripVisible
+                    refreshEditorHeaderAndFilmstrip()
+                }
+            }
+            editorHeaderTitle = label("CXO FilmPack",14f,EditorPalette.text).apply {
+                typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);letterSpacing=.015f
+                maxLines=1; ellipsize=android.text.TextUtils.TruncateAt.MIDDLE
+            }
+            addView(editorHeaderTitle)
+            editorHeaderSubtitle = label("THE FILM WORKROOM",10f,EditorPalette.muted).apply {
+                letterSpacing=.08f; setPadding(0,dp(1),0,0); maxLines=1
+            }
+            addView(editorHeaderSubtitle)
+        }
+        headerRow.addView(headerTitleBox,LinearLayout.LayoutParams(0,-2,1f).apply {marginStart=dp(2); marginEnd=dp(2)})
+        editorRecipeButton = button("", "editor_recipe_menu") { showRecipeMenuSheet() }.apply {
+            contentDescription = "复制、粘贴或同步设置"; icon(this, "more")
+        }
+        headerRow.addView(editorRecipeButton, LinearLayout.LayoutParams(dp(70), dp(54)))
         exportButton = CatalogGlassButton(this,glassEnvironment,true).apply {
             text="导出";tag="export_photo";contentDescription="保存原尺寸照片"
             setOnClickListener { chooseExportDestination() };icon(this,"export",EditorPalette.background)
         }
-        headerRow.addView(exportButton,LinearLayout.LayoutParams(dp(112),dp(64)))
+        headerRow.addView(exportButton,LinearLayout.LayoutParams(dp(118),dp(54)))
         header.addView(headerRow,FrameLayout.LayoutParams(-1,-1))
-        root.addView(header,LinearLayout.LayoutParams(-1,dp(64)))
+        root.addView(header,LinearLayout.LayoutParams(-1,dp(56)))
+
         val body: ViewGroup=if(landscape) LinearLayout(this).apply {orientation=LinearLayout.HORIZONTAL;clipChildren=false;clipToPadding=false}
             else FrameLayout(this).apply {clipChildren=false;clipToPadding=false}
         root.addView(body,LinearLayout.LayoutParams(-1,0,1f))
@@ -235,36 +559,95 @@ class MainActivity : ComponentActivity() {
                 previousZoom=zoomScale
                 if(changed && zoomScale>1.01f)setEditorDrawerExpanded(false)
             }
+            onSwipePhoto = { delta -> switchAdjacentPhoto(delta) }
         }
         preview.addView(photo,FrameLayout.LayoutParams(-1,-1))
-        placeholder=label("◎\n\n每一张照片，都有胶片的可能\n\n轻点左上角，打开你的照片\nRAW · JPEG · PNG\nHEIC 视系统支持",15f,EditorPalette.muted).apply {
+        val hist = HistogramOverlayView(this).apply {
+            tag = "editor_histogram"
+            visibility = View.GONE
+        }
+        histogramView = hist
+        preview.addView(hist, FrameLayout.LayoutParams(dp(168), dp(58), Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(12), dp(8), 0, 0)
+        })
+        placeholder=label("◎\n\n每一张照片，都有胶片的可能\n\n轻点导入照片\nRAW · JPEG · PNG\nHEIC 视系统支持",15f,EditorPalette.muted).apply {
             gravity=Gravity.CENTER;setLineSpacing(dp(5).toFloat(),1f)
-            setOnClickListener { if(importButton.isEnabled) choosePhoto() }
+            setOnClickListener { if(editorBackButton.isEnabled) showImportSourceSheet() }
         }
         preview.addView(placeholder,FrameLayout.LayoutParams(-1,-1))
-        photoInfo=label("",10f,EditorPalette.muted).apply {gravity=Gravity.CENTER_VERTICAL;maxLines=1}
-        photoInfo.setPadding(dp(14),0,dp(14),0)
+
+        // Floating filmstrip overlay at bottom of canvas (toggled via header "1 / N ▾")
+        editorFilmstripRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        editorFilmstripScroll = HorizontalScrollView(this).apply {
+            tag = "editor_filmstrip"
+            isHorizontalScrollBarEnabled = false
+            background = EditorPalette.rounded(0xCC1B1410.toInt(), dp(12).toFloat(), 0x33D9B780)
+            visibility = View.GONE
+            addView(editorFilmstripRow, FrameLayout.LayoutParams(-2, -1))
+        }
+        preview.addView(editorFilmstripScroll, FrameLayout.LayoutParams(-2, dp(50), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            setMargins(dp(12), dp(8), dp(12), dp(10))
+        })
+
+        // Keep completion/error feedback visible, below the image and histogram.
+        photoInfo = label("", 10f, EditorPalette.muted).apply { maxLines = 1; visibility = View.GONE }
+        status = label("", 10f, EditorPalette.text).apply {
+            maxLines = 4; accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        }
+        cancelButton = button("取消", "cancel_processing") { cancelWork() }.apply { textSize = 10f; background = null }
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progressTintList = android.content.res.ColorStateList.valueOf(EditorPalette.accent)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val statusPill = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "editor_panel_status"
+            background = EditorPalette.rounded(0xCC1B1410.toInt(), dp(12).toFloat(), 0x33D9B780)
+            setPadding(dp(12), dp(6), dp(8), dp(6))
+            visibility = View.GONE
+            val row = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(status, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(cancelButton, LinearLayout.LayoutParams(dp(64), dp(34)))
+            }
+            addView(row, LinearLayout.LayoutParams(-1, -2))
+            addView(progress, LinearLayout.LayoutParams(-1, dp(3)).apply { topMargin = dp(4) })
+        }
+        editorStatusOverlay = statusPill
+        preview.addView(statusPill, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+            setMargins(dp(12), dp(8), dp(12), dp(8))
+        })
+        statusPill.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val params = editorFilmstripScroll.layoutParams as FrameLayout.LayoutParams
+            val margin = if (statusPill.visibility == View.VISIBLE) statusPill.height + dp(16) else dp(10)
+            if (params.bottomMargin != margin) {
+                params.bottomMargin = margin
+                editorFilmstripScroll.layoutParams = params
+            }
+        }
+
         if(landscape) body.addView(preview,LinearLayout.LayoutParams(0,-1,1f).apply {marginEnd=dp(12)})
         else body.addView(preview,FrameLayout.LayoutParams(-1,-1))
 
-        // Tools share the ambient background; no enclosing card or bottom navigation.
+        // ---- Module 0: Film (compact ~200dp total, aligned to 16dp visual grid) ----
         val filmControls=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;clipChildren=false;clipToPadding=false
-            setPadding(dp(14),dp(8),dp(14),dp(4));tag="editor_tools"
+            setPadding(dp(8),dp(2),dp(8),dp(2));tag="editor_tools"
         }
-        val caption=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL}
-        caption.addView(label("胶片与风格",12f,EditorPalette.text).apply {typeface=Typeface.DEFAULT_BOLD},LinearLayout.LayoutParams(0,dp(24),1f))
-        filmControls.addView(caption)
         val filmHeading=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false}
         filmButton=button("选择胶片", "choose_film") {showFilmPicker()}.apply {
-            textSize=13f;maxLines=2;contentDescription="选择胶片，打开搜索列表"
+            textSize=12.5f;maxLines=1;contentDescription="选择胶片，打开搜索列表"
         }
-        favoriteButton=button("☆", "favorite_film") {toggleFavorite()}.apply {textSize=21f;contentDescription="收藏当前胶片"}
-        filmHeading.addView(filmButton,LinearLayout.LayoutParams(0,dp(64),1f).apply {marginEnd=dp(6)})
-        filmHeading.addView(favoriteButton,LinearLayout.LayoutParams(dp(80),dp(64)))
+        favoriteButton=button("☆", "favorite_film") {toggleFavorite()}.apply {textSize=18f;contentDescription="收藏当前胶片"}
+        filmHeading.addView(filmButton,LinearLayout.LayoutParams(0,dp(54),1f))
+        filmHeading.addView(favoriteButton,LinearLayout.LayoutParams(dp(74),dp(54)))
         filmControls.addView(filmHeading)
         filmStrip=LinearLayout(this).apply {
-            orientation=LinearLayout.HORIZONTAL;setPadding(dp(4),dp(4),dp(4),dp(4));tag="film_strip_items"
+            orientation=LinearLayout.HORIZONTAL;setPadding(dp(8),dp(2),dp(8),dp(2));tag="film_strip_items"
             addOnLayoutChangeListener { _,left,top,right,bottom,oldLeft,oldTop,oldRight,oldBottom ->
                 if(right-left!=oldRight-oldLeft || bottom-top!=oldBottom-oldTop) {
                     centerSelectedFilm();requestFilmThumbnails()
@@ -276,13 +659,17 @@ class MainActivity : ComponentActivity() {
             clipToPadding=false
             addView(filmStrip,FrameLayout.LayoutParams(-2,-1))
             setOnScrollChangeListener { _,_,_,_,_ ->
-                // Coalesce fling frames, and only request the viewport plus one neighbour.
                 removeCallbacks(thumbnailRefresh);postDelayed(thumbnailRefresh,90)
             }
         }
-        filmControls.addView(filmScroll,LinearLayout.LayoutParams(-1,dp(102)).apply {topMargin=dp(6);bottomMargin=dp(4)})
-        val intensityRow=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false}
-        intensityValue=label("强度 100",11f,EditorPalette.muted).apply {tag="intensity_value";minWidth=dp(65)}
+        filmControls.addView(filmScroll,LinearLayout.LayoutParams(-1,dp(94)).apply {topMargin=dp(2);bottomMargin=dp(2)})
+        val intensityRow=LinearLayout(this).apply {
+            gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false
+            setPadding(dp(8),0,0,0)
+        }
+        intensityValue=label("强度 100",11.5f,EditorPalette.muted).apply {
+            tag="intensity_value";minWidth=dp(58);gravity=Gravity.CENTER_VERTICAL
+        }
         intensitySlider=CatalogGlassSlider(this,glassEnvironment).apply {
             tag="intensity_slider";max=200;keyProgressIncrement=1;progress=intensity
             contentDescription="胶片强度，0 到 200"
@@ -293,52 +680,84 @@ class MainActivity : ComponentActivity() {
                     intensity=value.coerceIn(0,200);updateIntensityLabel()
                     if(!applyingIntensity && original!=null && !exporting && !choosingDestination)renderPreview(tracking)
                 }
-                override fun onStopTrackingTouch(bar:CatalogGlassSlider?){tracking=false;if(original!=null && !exporting && !choosingDestination)renderPreview()}
+                override fun onStopTrackingTouch(bar:CatalogGlassSlider?){
+                    tracking=false
+                    if(!applyingIntensity) persistActiveRecipe(true)
+                    if(original!=null && !exporting && !choosingDestination)renderPreview()
+                }
             })
         }
         resetIntensityButton=button("", "reset_intensity") {setIntensity(100,true)}.apply {
             icon(this,"reset");contentDescription="恢复胶片强度100";background=null
         }
-        intensityRow.addView(intensityValue,LinearLayout.LayoutParams(dp(65),dp(44)))
-        intensityRow.addView(intensitySlider,LinearLayout.LayoutParams(0,dp(64),1f))
-        intensityRow.addView(resetIntensityButton,LinearLayout.LayoutParams(dp(80),dp(64)))
-        filmControls.addView(intensityRow.apply {minimumHeight=dp(64)})
-        filmControls.addView(View(this).apply {setBackgroundColor(0x20D9B780)},LinearLayout.LayoutParams(-1,dp(1)))
-        val grainRow=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false;setPadding(0,dp(4),0,0)}
-        grainButton=button("颗粒 · 关闭", "grain_settings") {showGrainSettings()}.apply {icon(this,"grain");maxLines=1}
-        grainRow.addView(grainButton,LinearLayout.LayoutParams(0,dp(64),1f))
-        filmControls.addView(grainRow)
+        intensityRow.addView(intensityValue,LinearLayout.LayoutParams(dp(58),dp(54)))
+        intensityRow.addView(intensitySlider,LinearLayout.LayoutParams(0,dp(54),1f))
+        intensityRow.addView(resetIntensityButton,LinearLayout.LayoutParams(dp(74),dp(54)))
+        filmControls.addView(intensityRow)
         filmModuleView=filmControls
+
+        // ---- Module 1: Grain (dedicated top-level tool tab) ----
+        val grainControls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false
+            setPadding(dp(12), dp(6), dp(12), dp(6)); tag = "grain_tools"
+            val summary = label("颗粒 · 关闭", 12f, EditorPalette.muted).apply {
+                setPadding(dp(6), dp(2), dp(6), dp(8))
+            }
+            grainSummaryLabel = summary
+            addView(summary)
+            grainButton = button("颗粒 · 关闭", "grain_settings") { showGrainSettings() }.apply {
+                icon(this, "grain"); maxLines = 1
+            }
+            addView(grainButton, LinearLayout.LayoutParams(-1, dp(54)))
+        }
+        grainModuleView = grainControls
+
+        // ---- Module 2: Post-processing (Lightroom two-tier horizontal sub-tabs) ----
         val postControls=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL;setPadding(dp(14),dp(8),dp(14),dp(4))
+            orientation=LinearLayout.VERTICAL;setPadding(dp(6),dp(2),dp(6),dp(2))
             tag="post_tools";clipChildren=false;clipToPadding=false
-            addView(label("后处理",16f,EditorPalette.text).apply {setPadding(dp(6),0,0,dp(8))})
-            postPanel=createPostSettingsPanel(this@MainActivity,{postSettings},glassEnvironment) { next, tracking ->
+            postPanel=createPostSettingsPanel(
+                activity = this@MainActivity,
+                current = { postSettings },
+                environment = glassEnvironment,
+                onSectionChanged = {
+                    editorDrawer?.post { if (editorDrawerExpanded) setEditorDrawerExpanded(true) }
+                },
+                onResetAll = {
+                    if(!exporting && !choosingDestination && !importingPack) {
+                        postSettings=PostEditingSettings();postSettings.save(preferences)
+                        persistActiveRecipe(true);postPanel?.refresh();updateControls()
+                        if(original!=null)renderPreview()
+                    }
+                },
+            ) { next, tracking ->
                 if(!exporting && !choosingDestination && !importingPack) {
                     postSettings=next
-                    if(!tracking)next.save(preferences)
-                    editorDrawerTitle?.text="后处理 · ${if(next.isIdentity) "未调整" else "已调整"}"
+                    if(!tracking) {
+                        next.save(preferences)
+                        persistActiveRecipe(true)
+                    }
                     if(original!=null)renderPreview(tracking)
                 }
             }
             addView(postPanel)
-            addView(button("重置全部后处理","post_reset") {
-                if(exporting || choosingDestination || importingPack)return@button
-                postSettings=PostEditingSettings();postSettings.save(preferences);postPanel?.refresh();updateControls()
-                if(original!=null)renderPreview()
-            },LinearLayout.LayoutParams(-1,dp(64)))
         }
         postModuleView=postControls
+
         val controls=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;tag="editor_tools";clipChildren=false;clipToPadding=false
-            val modules=LinearLayout(this@MainActivity).apply {
-                gravity=Gravity.CENTER_VERTICAL;setPadding(dp(14),0,dp(14),0);clipChildren=false;clipToPadding=false
-            }
-            filmModuleButton=button("胶片","module_film") {switchEditorModule(0)}
-            postModuleButton=button("后处理","module_post") {switchEditorModule(1)}
-            modules.addView(filmModuleButton,LinearLayout.LayoutParams(0,dp(64),1f))
-            modules.addView(postModuleButton,LinearLayout.LayoutParams(0,dp(64),1f))
-            addView(modules);addView(filmControls);addView(postControls)
+            addView(filmControls);addView(grainControls);addView(postControls)
+        }
+        val moduleTabBar = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(2), dp(8), dp(4))
+            clipChildren = false; clipToPadding = false
+            filmModuleButton = button("胶片", "module_film") { onEditorTabClicked(0) }.apply { textSize = 12.5f }
+            grainModuleButton = button("颗粒", "module_grain") { onEditorTabClicked(1) }.apply { textSize = 12.5f }
+            postModuleButton = button("后处理", "module_post") { onEditorTabClicked(2) }.apply { textSize = 12.5f }
+            addView(filmModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
+            addView(grainModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
+            addView(postModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f))
         }
         switchEditorModule(editorModule)
         val dockScroll=SliderAxisScrollView(this).apply {
@@ -348,9 +767,14 @@ class MainActivity : ComponentActivity() {
             }
             addView(controls,FrameLayout.LayoutParams(-1,-2))
         }
-        var panelContent: LinearLayout? = null
         if(landscape) {
-            body.addView(dockScroll,LinearLayout.LayoutParams(dp(350),-1))
+            val sideDock = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false
+                background = EditorPalette.agedSurface()
+                addView(dockScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(moduleTabBar, LinearLayout.LayoutParams(-1, dp(56)))
+            }
+            body.addView(sideDock,LinearLayout.LayoutParams(dp(340),-1))
         } else {
             val drawer=FrameLayout(this).apply {
                 tag="editor_drawer";clipChildren=false;clipToPadding=false
@@ -361,24 +785,18 @@ class MainActivity : ComponentActivity() {
                 elevation=dp(12).toFloat()
             }
             val drawerContent=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL;clipChildren=false;clipToPadding=false}
-            panelContent=drawerContent
             val drawerHandle=LinearLayout(this).apply {
                 orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER;tag="editor_drawer_handle"
-                setPadding(dp(16),dp(4),dp(16),0);isClickable=true;isFocusable=true
+                setPadding(dp(16),dp(8),dp(16),dp(6));isClickable=true;isFocusable=true
             }
-            drawerHandle.addView(View(this).apply {setBackground(EditorPalette.rounded(EditorPalette.muted,dp(3).toFloat()))},LinearLayout.LayoutParams(dp(34),dp(4)))
-            val drawerTitle=TextView(this).apply {
-                tag="editor_drawer_title";text="胶片与风格 · ${selectedFilm?.name ?: "选择胶片"}"
-                setTextColor(EditorPalette.text);textSize=13f;maxLines=1;ellipsize=android.text.TextUtils.TruncateAt.END
-                gravity=Gravity.CENTER_VERTICAL
-            }
-            editorDrawerTitle=drawerTitle
-            drawerHandle.addView(drawerTitle,LinearLayout.LayoutParams(-1,dp(44)))
-            drawerContent.addView(drawerHandle,LinearLayout.LayoutParams(-1,dp(58)))
+            drawerHandle.addView(View(this).apply {setBackground(EditorPalette.rounded(EditorPalette.muted,dp(2).toFloat()))},LinearLayout.LayoutParams(dp(34),dp(4)))
+            editorDrawerTitle = null
+            drawerContent.addView(drawerHandle,LinearLayout.LayoutParams(-1,dp(20)))
             dockScroll.visibility=View.GONE
             drawerContent.addView(dockScroll,LinearLayout.LayoutParams(-1,0,1f))
+            drawerContent.addView(moduleTabBar, LinearLayout.LayoutParams(-1, dp(56)))
             drawer.addView(drawerContent,FrameLayout.LayoutParams(-1,-1))
-            val minHeight=dp(110)
+            val minHeight=dp(76)
             var dragStartY=0f;var dragStartHeight=minHeight;var dragged=false
             fun maxDrawerHeight()=expandedDrawerHeight(drawer)
             fun resize(height:Int) {
@@ -435,45 +853,67 @@ class MainActivity : ComponentActivity() {
             drawer.addOnLayoutChangeListener { _,_,_,_,_,_,_,_,_ -> syncPreviewViewport() }
             preview.post { syncPreviewViewport() }
         }
-        val progressRow=LinearLayout(this).apply {gravity=Gravity.CENTER_VERTICAL;clipChildren=false;clipToPadding=false}
-        progressRow.setPadding(dp(14),0,dp(14),0)
-        status=label("",10f,EditorPalette.muted).apply {maxLines=2;accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE}
-        progressRow.addView(status,LinearLayout.LayoutParams(0,dp(38),1f))
-        cancelButton=button("取消", "cancel_processing") {cancelWork()}.apply {textSize=11f;background=null}
-        progressRow.addView(cancelButton,LinearLayout.LayoutParams(dp(104),dp(48)))
-        val panelFooter=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL;tag="editor_panel_status"
-            setBackgroundColor(Color.TRANSPARENT)
-            progressRow.removeView(status)
-            val information=LinearLayout(this@MainActivity).apply {
-                orientation=LinearLayout.VERTICAL
-                addView(photoInfo,LinearLayout.LayoutParams(-1,dp(18)))
-                addView(status,LinearLayout.LayoutParams(-1,dp(30)))
-            }
-            progressRow.addView(information,0,LinearLayout.LayoutParams(0,dp(48),1f))
-            addView(progressRow,LinearLayout.LayoutParams(-1,dp(48)))
-        }
-        progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply {
-            max=100;progressTintList=android.content.res.ColorStateList.valueOf(EditorPalette.accent)
-            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        panelFooter.addView(progress,LinearLayout.LayoutParams(-1,dp(3)))
-        if(panelContent!=null) panelContent.addView(panelFooter,LinearLayout.LayoutParams(-1,dp(51)))
-        else root.addView(panelFooter,LinearLayout.LayoutParams(-1,dp(51)))
-        setContentView(catalogWindow(this,glassEnvironment,root))
-        root.requestApplyInsets()
+
+        container.addView(libraryContainer, FrameLayout.LayoutParams(-1, -1))
+        container.addView(editorContainer, FrameLayout.LayoutParams(-1, -1))
+        setContentView(catalogWindow(this, glassEnvironment, container))
+        container.requestApplyInsets()
+        updateScreenVisibility()
         updateIntensityLabel()
+        refreshLibraryUi()
+    }
+
+    private fun onEditorTabClicked(module: Int) {
+        if (editorModule == module && editorDrawer != null) {
+            setEditorDrawerExpanded(!editorDrawerExpanded)
+        } else {
+            switchEditorModule(module)
+            setEditorDrawerExpanded(true)
+        }
     }
 
     private fun switchEditorModule(module:Int) {
         editorModule=module
         filmModuleView?.visibility=if(module==0)View.VISIBLE else View.GONE
-        postModuleView?.visibility=if(module==1)View.VISIBLE else View.GONE
+        grainModuleView?.visibility=if(module==1)View.VISIBLE else View.GONE
+        postModuleView?.visibility=if(module==2)View.VISIBLE else View.GONE
         filmModuleButton.text=if(module==0)"● 胶片" else "胶片"
-        postModuleButton.text=if(module==1)"● 后处理" else "后处理"
-        editorDrawerTitle?.text=if(module==1) "后处理 · ${if(postSettings.isIdentity) "未调整" else "已调整"}"
-            else "胶片与风格 · ${selectedFilm?.name ?: "选择胶片"}"
+        grainModuleButton.text=if(module==1)"● 颗粒" else "颗粒"
+        postModuleButton.text=if(module==2)"● 后处理" else "后处理"
+        updateHistogramVisibility()
         editorDrawer?.post {if(editorDrawerExpanded)setEditorDrawerExpanded(true)}
+    }
+
+    private fun switchAdjacentPhoto(delta: Int) {
+        if (libraryPhotos.size <= 1 || destroyed || exporting || choosingDestination || importingPack || processor == null) return
+        val currentIdx = libraryPhotos.indexOfFirst { it.id == activePhotoId }
+        if (currentIdx < 0) return
+        val targetIdx = currentIdx + delta
+        if (targetIdx !in libraryPhotos.indices) {
+            Toast.makeText(this, if (delta < 0) "已是第一张照片" else "已是最后一张照片", Toast.LENGTH_SHORT).show()
+            return
+        }
+        persistActiveRecipe(markEdited = false)
+        openLibraryPhoto(libraryPhotos[targetIdx])
+    }
+
+    private fun updateHistogramVisibility() {
+        val view = histogramView ?: return
+        val activeBitmap = if (showOriginal || rendered == null) original else rendered
+        val shouldShow = (histogramUserEnabled || editorModule == 2) && activeBitmap != null
+        view.visibility = if (shouldShow) View.VISIBLE else View.GONE
+        if (shouldShow && activeBitmap != null) {
+            val gen = histogramGeneration.incrementAndGet()
+            histogramExecutor.execute {
+                if (destroyed || gen != histogramGeneration.get()) return@execute
+                val computed = runCatching { HistogramOverlayView.compute(activeBitmap) }.getOrNull()
+                runOnUiThread {
+                    if (!destroyed && gen == histogramGeneration.get()) {
+                        histogramView?.setData(computed)
+                    }
+                }
+            }
+        }
     }
 
     private fun showPostSettings(section:String) {
@@ -482,7 +922,7 @@ class MainActivity : ComponentActivity() {
         postDialog?.dismiss()
         val environment=CatalogGlassEnvironment().apply {bitmap=glassEnvironment.bitmap}
         val dialog=createPostSettingsDialog(this,postSettings,section,environment) { next ->
-            postSettings=next;next.save(preferences);updateControls()
+            postSettings=next;next.save(preferences);persistActiveRecipe(true);updateControls()
             if(original!=null)renderPreview()
         }
         postDialog=dialog
@@ -501,22 +941,22 @@ class MainActivity : ComponentActivity() {
 
     /** Fit tools without a weighted empty region; scroll on short screens. */
     private fun expandedDrawerHeight(drawer: FrameLayout): Int {
-        val body=drawer.parent as? View ?: return dp(110)
+        val body=drawer.parent as? View ?: return dp(76)
         val inner=drawer.getChildAt(0) as ViewGroup
         val scroll=inner.getChildAt(1) as ViewGroup
         val tools=scroll.getChildAt(0)
         val width=drawer.width.takeIf { it>0 } ?: body.width
         tools.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
-        val contentHeight=dp(110)+tools.measuredHeight
-        return minOf(contentHeight,(body.height*.72f).toInt()).coerceAtLeast(dp(110))
+        val contentHeight=dp(76)+tools.measuredHeight
+        return minOf(contentHeight,(body.height*.58f).toInt()).coerceAtLeast(dp(76))
     }
 
     private fun setEditorDrawerExpanded(expanded:Boolean) {
         val drawer=editorDrawer ?: return
         val inner=drawer.getChildAt(0) as? ViewGroup ?: return
         val scroll=inner.getChildAt(1) ?: return
-        val minimum=dp(110)
+        val minimum=dp(76)
         val maximum=expandedDrawerHeight(drawer)
         val target=if(expanded)maximum else minimum
         if(editorDrawerExpanded==expanded && (drawer.height==target || drawerAnimator?.isRunning==true))return
@@ -559,6 +999,7 @@ class MainActivity : ComponentActivity() {
                 card.thumbnail.setImageBitmap(thumbnailCache[token]);card.setOnClickListener {
                     if(filmButton.isEnabled && selectedFilm?.token!=token) {
                         selectedFilm=film
+                        persistActiveRecipe(true)
                         if(original!=null)renderPreview() else updateControls()
                     }
                 }
@@ -641,7 +1082,9 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         val message=status.text
         postDialog?.dismiss();filmInfoDialog?.dismiss();filmDialog?.dismiss();grainDialog?.dismiss()
-        buildUi();status.text=message;updatePhoto();updateControls()
+        batchResultDialog?.dismiss();importSourceDialog?.dismiss();recipeMenuDialog?.dismiss();copyMaskDialog?.dismiss()
+        if (!batchExporting) batchProgressDialog?.dismiss()
+        buildUi();status.text=message;updatePhoto();updateControls();refreshEditorHeaderAndFilmstrip()
     }
 
     private fun choosePhoto() {
@@ -660,7 +1103,344 @@ class MainActivity : ComponentActivity() {
 
     /** Also accepts an app-owned fixture URI for instrumentation without driving a system picker. */
     fun loadPhoto(uri: Uri) {
+        if (libraryLoadFailure != null) { showLibraryRecovery(); return }
         if (destroyed || exporting || choosingDestination || importingPack || processor == null) return
+        val existing = libraryPhotos.firstOrNull { it.uriString == uri.toString() }
+        val entry = if (existing != null) {
+            existing
+        } else {
+            val created = libraryStore.createEntry(uri, currentRecipe())
+            libraryPhotos.add(0, created)
+            saveLibrary()
+            refreshLibraryUi()
+            created
+        }
+        activePhotoId = entry.id
+        inEditor = true
+        updateScreenVisibility()
+        refreshEditorHeaderAndFilmstrip()
+        loadPhotoInternal(uri)
+    }
+
+    private fun openLibraryPhoto(item: LibraryPhoto) {
+        if (destroyed || exporting || choosingDestination || importingPack || processor == null) return
+        activePhotoId = item.id
+        applyRecipeToEditorState(item.recipe)
+        inEditor = true
+        updateScreenVisibility()
+        refreshEditorHeaderAndFilmstrip()
+        editorDrawer?.post { if (!destroyed) setEditorDrawerExpanded(true) }
+        loadPhotoInternal(item.uri)
+    }
+
+    private fun applyRecipeToEditorState(recipe: PhotoRecipe) {
+        selectedFilm = filmForToken(recipe.filmToken)
+        applyingIntensity = true
+        intensity = recipe.intensity.coerceIn(0, 200)
+        updateIntensityLabel()
+        applyingIntensity = false
+        grainSettings = recipe.grain
+        postSettings = recipe.post
+        postPanel?.refresh()
+        updateControls()
+    }
+
+    private fun currentRecipe(): PhotoRecipe = PhotoRecipe(
+        filmToken = selectedFilm?.token ?: defaultFilm()?.token ?: "",
+        intensity = intensity,
+        grain = grainSettings,
+        post = postSettings,
+    )
+
+    private fun persistActiveRecipe(markEdited: Boolean = true): Boolean {
+        val id = activePhotoId ?: return true
+        val index = libraryPhotos.indexOfFirst { it.id == id }
+        if (index < 0) return true
+        val existing = libraryPhotos[index]
+        libraryPhotos[index] = existing.copy(
+            recipe = currentRecipe(),
+            edited = existing.edited || markEdited,
+        )
+        val saved = saveLibrary()
+        libraryAdapter?.notifyDataSetChanged()
+        refreshEditorFilmstrip()
+        return saved
+    }
+
+    /** Preserve edits in memory if storage fails and expose a retry from the library header. */
+    private fun saveLibrary(): Boolean {
+        return try {
+            val hadFailure = librarySaveFailure != null
+            libraryStore.save(libraryPhotos.toList())
+            librarySaveFailure = null
+            if (hadFailure) {
+                if (::status.isInitialized && status.text.startsWith("图库保存失败：")) status.text = "设置已保存"
+                if (::librarySubtitle.isInitialized) refreshLibraryUi()
+            }
+            true
+        } catch (failure: Exception) {
+            val reason = failure.message ?: "请检查可用存储空间"
+            val firstFailure = librarySaveFailure != reason
+            librarySaveFailure = reason
+            if (::status.isInitialized) status.text = "图库保存失败：$reason。当前设置仍在内存中，请重试。"
+            if (::librarySubtitle.isInitialized) refreshLibraryUi()
+            if (firstFailure && !destroyed) Toast.makeText(this, "图库保存失败，设置尚未保存", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
+    private fun showLibraryRecovery() {
+        if (destroyed || libraryRecoveryDialog?.isShowing == true) return
+        val reason = libraryLoadFailure ?: return
+        val builder = AlertDialog.Builder(this).setTitle("无法读取图库")
+            .setMessage("$reason\n\n原始照片不受影响。可重试读取；恢复前不会覆盖现有图库。")
+            .setPositiveButton("重试读取") { _, _ ->
+                libraryRecoveryDialog = null
+                try {
+                    val restored = libraryStore.load()
+                    libraryPhotos.clear(); libraryPhotos.addAll(restored)
+                    libraryLoadFailure = null; librarySaveFailure = null
+                    refreshLibraryUi()
+                    libraryStore.takeLoadWarning()?.let {
+                        Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+                    }
+                } catch (failure: Exception) {
+                    libraryLoadFailure = failure.message ?: "无法读取图库"
+                    showLibraryRecovery()
+                }
+            }.setNegativeButton("稍后处理", null)
+        if (libraryStore.canResetAfterLoadFailure()) {
+            builder.setNeutralButton("新建图库") { _, _ ->
+                libraryRecoveryDialog = null
+                libraryRecoveryDialog = AlertDialog.Builder(this).setTitle("保留备份并新建图库？")
+                    .setMessage("损坏索引已独立保留。新图库需要重新导入照片，旧配方暂时无法恢复；原图和已导出照片保留。")
+                    .setPositiveButton("新建图库") { _, _ ->
+                        try {
+                            libraryStore.resetAfterLoadFailure()
+                            libraryPhotos.clear(); libraryLoadFailure = null; librarySaveFailure = null
+                            refreshLibraryUi()
+                        } catch (failure: Exception) {
+                            libraryLoadFailure = failure.message ?: "无法新建图库"
+                            Toast.makeText(this, libraryLoadFailure, Toast.LENGTH_LONG).show()
+                        }
+                    }.setNegativeButton("取消", null).create().also { it.show() }
+            }
+        }
+        libraryRecoveryDialog = builder.create().also { it.show() }
+    }
+
+    private fun showLibrary() {
+        if (exporting) return
+        persistActiveRecipe(markEdited = false)
+        inEditor = false
+        updateScreenVisibility()
+        refreshLibraryUi()
+    }
+
+    private fun updateScreenVisibility() {
+        if (!::libraryContainer.isInitialized || !::editorContainer.isInitialized) return
+        libraryContainer.visibility = if (inEditor) View.GONE else View.VISIBLE
+        editorContainer.visibility = if (inEditor) View.VISIBLE else View.GONE
+    }
+
+    private fun refreshLibraryUi() {
+        if (!::libraryContainer.isInitialized) return
+        val count = libraryPhotos.size
+        librarySubtitle.text = libraryLoadFailure?.let { "图库读取失败 · 点此重试" }
+            ?: librarySaveFailure?.let { "设置尚未保存 · 点此重试" }
+            ?: startupFailure?.let { "资源准备失败 · 点此查看与重试" }
+            ?: if (count == 0) "THE FILM WORKROOM" else "图库 · $count 张照片"
+        librarySubtitle.setOnClickListener {
+            if (libraryLoadFailure != null) showLibraryRecovery() else if (librarySaveFailure != null) saveLibrary()
+            else startupFailure?.let { reason ->
+                AlertDialog.Builder(this).setTitle("资源准备失败").setMessage(reason)
+                    .setPositiveButton("重新加载") { _, _ -> recreate() }
+                    .setNegativeButton("取消", null).show()
+            }
+        }
+        libraryEmptyState.visibility = if (count == 0) View.VISIBLE else View.GONE
+        libraryGrid.visibility = if (count == 0) View.GONE else View.VISIBLE
+        librarySelectButton.isEnabled = count > 0 && !exporting && !choosingDestination && !importingPack
+        libraryImportButton.isEnabled = processor != null && !exporting && !choosingDestination && !importingPack
+
+        if (multiSelectMode && count == 0) {
+            multiSelectMode = false
+            selectedPhotoIds.clear()
+        }
+        libraryHeaderNormal.visibility = if (multiSelectMode) View.GONE else View.VISIBLE
+        libraryHeaderSelect.visibility = if (multiSelectMode) View.VISIBLE else View.GONE
+        libraryMultiActionBar.visibility = if (multiSelectMode) View.VISIBLE else View.GONE
+
+        if (multiSelectMode) {
+            val selectedCount = selectedPhotoIds.size
+            librarySelectTitle.text = "已选 $selectedCount / $count 张"
+            librarySelectAllButton.text = if (selectedCount == count && count > 0) "取消全选" else "全选"
+            val locked = exporting || choosingDestination || importingPack
+            libraryPasteButton.isEnabled = !locked && selectedCount > 0 && copiedRecipe != null
+            libraryBatchExportButton.isEnabled = !locked && selectedCount > 0 && processor != null
+            libraryBatchExportButton.text = if (selectedCount > 0) "导出 ($selectedCount)" else "导出"
+            libraryRemoveButton.isEnabled = !locked && selectedCount > 0
+        }
+
+        val clip = copiedRecipe
+        if (clip != null) {
+            val name = filmShortName(clip.filmToken) ?: "胶片"
+            libraryClipboardLabel.text = "已复制设置 · ${clip.summary(name)}"
+            libraryClipboardBar.visibility = View.VISIBLE
+        } else {
+            libraryClipboardBar.visibility = View.GONE
+        }
+        libraryAdapter?.notifyDataSetChanged()
+    }
+
+    private fun refreshEditorHeaderAndFilmstrip() {
+        if (!::editorHeaderTitle.isInitialized) return
+        val idx = libraryPhotos.indexOfFirst { it.id == activePhotoId }
+        val active = libraryPhotos.getOrNull(idx)
+        editorHeaderTitle.text = active?.displayName ?: "CXO FilmPack"
+        editorHeaderSubtitle.text = if (active != null && libraryPhotos.size > 1) {
+            val arrow = if (filmstripVisible) "▴" else "▾"
+            "${idx + 1} / ${libraryPhotos.size}${if (active.isRaw) " · RAW" else ""}  $arrow"
+        } else if (active != null && active.isRaw) {
+            "RAW · THE FILM WORKROOM"
+        } else {
+            "THE FILM WORKROOM"
+        }
+        refreshEditorFilmstrip()
+    }
+
+    private fun refreshEditorFilmstrip() {
+        if (!::editorFilmstripScroll.isInitialized) return
+        if (libraryPhotos.size <= 1 || !filmstripVisible) {
+            editorFilmstripScroll.visibility = View.GONE
+            return
+        }
+        editorFilmstripScroll.visibility = View.VISIBLE
+        editorFilmstripRow.removeAllViews()
+        var activeView: View? = null
+        for (item in libraryPhotos) {
+            val tile = EditorFilmstripTile(this)
+            val isActive = item.id == activePhotoId
+            tile.bind(item, requestLibraryThumbnail(item), isActive)
+            tile.setOnClickListener {
+                if (item.id != activePhotoId && !exporting && !choosingDestination && !importingPack) {
+                    openLibraryPhoto(item)
+                }
+            }
+            editorFilmstripRow.addView(tile, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(6) })
+            if (isActive) activeView = tile
+        }
+        activeView?.let { target ->
+            editorFilmstripScroll.post {
+                val x = (target.left - (editorFilmstripScroll.width - target.width) / 2).coerceAtLeast(0)
+                editorFilmstripScroll.smoothScrollTo(x, 0)
+            }
+        }
+    }
+
+    private fun requestLibraryThumbnail(photo: LibraryPhoto): Bitmap? {
+        libraryThumbs[photo.id]?.let { return it }
+        if (libraryThumbLoading.add(photo.id)) {
+            thumbExecutor.execute {
+                val bmp = runCatching {
+                    libraryStore.loadOrBuildThumbnail(photo) { destroyed || Thread.currentThread().isInterrupted }
+                }.getOrNull()
+                runOnUiThread {
+                    libraryThumbLoading.remove(photo.id)
+                    if (!destroyed && bmp != null && libraryPhotos.any { it.id == photo.id }) {
+                        libraryThumbs[photo.id] = bmp
+                        libraryAdapter?.notifyDataSetChanged()
+                        if (inEditor && libraryPhotos.size > 1) refreshEditorFilmstrip()
+                    } else bmp?.recycle()
+                }
+            }
+        }
+        return null
+    }
+
+    private fun enterMultiSelect(initialId: String?) {
+        if (libraryPhotos.isEmpty() || exporting || choosingDestination) return
+        multiSelectMode = true
+        selectedPhotoIds.clear()
+        if (initialId != null) selectedPhotoIds.add(initialId)
+        refreshLibraryUi()
+    }
+
+    private fun exitMultiSelect() {
+        multiSelectMode = false
+        selectedPhotoIds.clear()
+        refreshLibraryUi()
+    }
+
+    private fun togglePhotoSelection(id: String) {
+        if (!selectedPhotoIds.add(id)) selectedPhotoIds.remove(id)
+        refreshLibraryUi()
+    }
+
+    private fun toggleSelectAll() {
+        if (selectedPhotoIds.size == libraryPhotos.size) {
+            selectedPhotoIds.clear()
+        } else {
+            selectedPhotoIds.clear()
+            libraryPhotos.forEach { selectedPhotoIds.add(it.id) }
+        }
+        refreshLibraryUi()
+    }
+
+    private fun pasteSettingsToSelected() {
+        val clip = copiedRecipe ?: return
+        if (selectedPhotoIds.isEmpty()) return
+        var applied = 0
+        for (i in libraryPhotos.indices) {
+            val item = libraryPhotos[i]
+            if (item.id in selectedPhotoIds) {
+                libraryPhotos[i] = item.copy(
+                    recipe = copiedMask.apply(clip, item.recipe),
+                    edited = true,
+                )
+                applied++
+            }
+        }
+        // The retained editor also saves onPause. Keep it in step with a
+        // library paste so it cannot overwrite the newly committed recipe.
+        if (activePhotoId in selectedPhotoIds) {
+            libraryPhotos.firstOrNull { it.id == activePhotoId }?.let { applyRecipeToEditorState(it.recipe) }
+        }
+        val saved = saveLibrary()
+        exitMultiSelect()
+        if (saved) Toast.makeText(this, "已将设置粘贴到 $applied 张照片", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun removeSelectedFromLibrary() {
+        if (selectedPhotoIds.isEmpty()) return
+        val toRemove = selectedPhotoIds.toSet()
+        libraryPhotos.removeAll { it.id in toRemove }
+        for (id in toRemove) {
+            libraryThumbs.remove(id)?.recycle()
+            libraryStore.deleteThumbnail(id)
+            if (activePhotoId == id) {
+                activePhotoId = null
+                sourceUri = null
+                original = null
+                rendered = null
+            }
+        }
+        val saved = saveLibrary()
+        exitMultiSelect()
+        if (saved) Toast.makeText(this, "已从工作台移除 ${toRemove.size} 张照片（原图保留）", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun startBatchExportForSelected() {
+        val targets = libraryPhotos.filter { it.id in selectedPhotoIds }
+        if (targets.isEmpty() || processor == null || exporting || choosingDestination || importingPack) return
+        pendingExportTargetPhotos = targets
+        val sampleFilm = filmForToken(targets.first().recipe.filmToken) ?: defaultFilm() ?: return
+        choosingDestination = true
+        updateControls()
+        showExportOptions(sampleFilm, batch = true)
+    }
+
+    private fun loadPhotoInternal(uri: Uri) {
         val engine = processor ?: return
         val generation = imageGeneration.incrementAndGet()
         previewGeneration.incrementAndGet()
@@ -713,10 +1493,13 @@ class MainActivity : ComponentActivity() {
         val film = selectedFilm ?: return
         if(processor==null || destroyed || exporting || choosingDestination || importingPack)return
         val generation=previewGeneration.incrementAndGet()
+        // A quick tap/release should still show the latest small frame before
+        // full-source statistics finish. Export remains locked until the exact follow-up.
+        val preciseAfter = !interactive && previewInteraction
         if(!interactive || !previewInteraction)previewBarrier.incrementAndGet()
         previewInteraction=interactive
         pendingPreview=PreviewRequest(generation,previewBarrier.get(),
-            PreviewKey(imageGeneration.get(),film.id,intensity,grainSettings),source,film,sourceUri,grainPreview,postSettings,interactive)
+            PreviewKey(imageGeneration.get(),film.id,intensity,grainSettings,postSettings.development),source,film,sourceUri,grainPreview,postSettings,interactive || preciseAfter,preciseAfter)
         val wasRendering=rendering
         rendering=true;showOriginal=false;precisePreviewReady=false
         photo.cancelComparison();photo.comparisonEnabled=false
@@ -745,7 +1528,8 @@ class MainActivity : ComponentActivity() {
                                 "请重新读取照片后使用颗粒"
                             },request.film,identifier,settings.format,settings.manualSize,settings.intensity,settings.seed))
                         } else null
-                        engine.render(input,request.film,{},cancelled,intensity=request.key.intensity,grain=layer,rawUri=request.uri)
+                        engine.render(input,request.film,{},cancelled,intensity=request.key.intensity,grain=layer,rawUri=request.uri,
+                            post=PostEditingSettings(development=request.key.development), interactive=request.interactive)
                     },edit={ owned -> applyPostEditing(applicationContext,owned,request.post,cancelled) })
             } catch(error:Exception) {failure=error}
             val completed=result;val error=failure
@@ -753,6 +1537,9 @@ class MainActivity : ComponentActivity() {
                 previewTaskRunning=false
                 if(!cancelled()) {
                     if(completed!=null) {
+                        if (request.preciseAfter && pendingPreview == null && request.generation == previewGeneration.get()) {
+                            pendingPreview = request.copy(interactive = false, preciseAfter = false)
+                        }
                         rendered=completed
                         precisePreviewReady=!request.interactive && pendingPreview==null
                         rendering=request.interactive || pendingPreview!=null
@@ -862,6 +1649,7 @@ class MainActivity : ComponentActivity() {
             val choice = shown.getOrNull(position) ?: return@setOnItemClickListener
             if (choice.token != selectedFilm?.token || (original != null && rendered == null && !rendering)) {
                 selectedFilm = choice
+                persistActiveRecipe(true)
                 if (original != null) renderPreview() else updateControls()
             }
             dialog.dismiss()
@@ -939,16 +1727,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun systemNavigationBottomInset(): Int {
+        val rootInsets = window.decorView.rootWindowInsets ?: return 0
+        return if (Build.VERSION.SDK_INT >= 30) {
+            rootInsets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            rootInsets.systemWindowInsetBottom
+        }
+    }
+
     private fun styleSheet(dialog:AlertDialog) {
+        val navBottom = systemNavigationBottomInset()
+        val extraBottom = if (navBottom > 0) navBottom + dp(8) else dp(16)
         dialog.window?.apply {
-            setBackgroundDrawable(EditorPalette.rounded(EditorPalette.surface,dp(28).toFloat()))
+            setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(EditorPalette.surface)
+                val r = dp(24).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+            })
             setGravity(Gravity.BOTTOM)
             setLayout(-1,-2)
-            statusBarColor=EditorPalette.surface
+            statusBarColor=Color.TRANSPARENT
             navigationBarColor=EditorPalette.surface
             decorView.systemUiVisibility=0
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             attributes=attributes.apply {dimAmount=.55f}
+            val content = findViewById<View>(android.R.id.content)
+            content?.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, extraBottom)
+            decorView.setOnApplyWindowInsetsListener { v, insets ->
+                val bottom = if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
+                    val ime = insets.getInsets(WindowInsets.Type.ime())
+                    maxOf(bars.bottom, ime.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetBottom
+                }
+                val pad = if (bottom > 0) bottom + dp(8) else extraBottom
+                content?.setPadding(content.paddingLeft, content.paddingTop, content.paddingRight, pad)
+                v.onApplyWindowInsets(insets)
+            }
+            decorView.requestApplyInsets()
         }
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(EditorPalette.muted)
         dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(EditorPalette.accent)
@@ -969,15 +1789,274 @@ class MainActivity : ComponentActivity() {
         showExportOptions(film)
     }
 
-    private fun showExportOptions(film: FilmChoice) {
-        val environment = CatalogGlassEnvironment()
+    private fun showImportSourceSheet() {
+        if (libraryLoadFailure != null) { showLibraryRecovery(); return }
+        if (processor == null || destroyed || exporting || choosingDestination || importingPack) return
+        importSourceDialog?.dismiss()
+        val env = CatalogGlassEnvironment().apply { bitmap = glassEnvironment.bitmap }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(EditorPalette.surface)
+            setPadding(dp(18), dp(14), dp(18), dp(10))
+            clipChildren = false; clipToPadding = false
+        }
+        panel.addView(label("导入照片到图库", 20f, EditorPalette.text).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
+        panel.addView(label("支持一次勾选多张，原图不会被修改。", 12f, EditorPalette.muted).apply {
+            setPadding(dp(4), 0, dp(4), dp(14))
+        })
+        val albumBtn = CatalogGlassButton(this, env, true).apply {
+            text = "从相册导入照片"; tag = "import_from_album"
+            setOnClickListener { importSourceDialog?.dismiss(); launchImportPhotos(fromFiles = false) }
+        }
+        val filesBtn = button("从文件导入（RAW / ProRAW 等）", "import_from_files", env) {
+            importSourceDialog?.dismiss(); launchImportPhotos(fromFiles = true)
+        }
+        val cancelBtn = button("取消", "import_cancel", env) { importSourceDialog?.dismiss() }
+        panel.addView(albumBtn, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(6) })
+        panel.addView(filesBtn, LinearLayout.LayoutParams(-1, dp(62)).apply { bottomMargin = dp(6) })
+        panel.addView(cancelBtn, LinearLayout.LayoutParams(-1, dp(56)))
+        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, env, panel)).create()
+        importSourceDialog = dialog
+        dialog.setOnDismissListener { importSourceDialog = null }
+        attachDialogOwners(dialog); dialog.show(); styleSheet(dialog)
+    }
+
+    private fun launchImportPhotos(fromFiles: Boolean) {
+        if (processor == null || destroyed || exporting || choosingDestination || importingPack) return
+        choosingDestination = true
+        updateControls()
+        try {
+            val intent = if (!fromFiles && Build.VERSION.SDK_INT >= 33) {
+                Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).apply {
+                    type = "image/*"
+                    putExtra(android.provider.MediaStore.EXTRA_PICK_IMAGES_MAX,
+                        minOf(100, android.provider.MediaStore.getPickImagesMaxLimit()))
+                }
+            } else Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = if (fromFiles) "*/*" else "image/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQUEST_IMPORT_PHOTOS)
+        } catch (_: Exception) {
+            choosingDestination = false
+            updateControls()
+            Toast.makeText(this, "无法打开照片选择器，请稍后重试。", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showRecipeMenuSheet() {
+        if (destroyed || exporting || choosingDestination || importingPack) return
+        recipeMenuDialog?.dismiss()
+        val env = CatalogGlassEnvironment().apply { bitmap = glassEnvironment.bitmap }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(EditorPalette.surface)
+            setPadding(dp(18), dp(14), dp(18), dp(10))
+            clipChildren = false; clipToPadding = false
+        }
+        val recipe = currentRecipe()
+        panel.addView(label("编辑设置与同步", 20f, EditorPalette.text).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
+        panel.addView(label(recipe.summary(selectedFilm?.name), 12f, EditorPalette.muted).apply {
+            setPadding(dp(4), 0, dp(4), dp(12))
+        })
+        val copyBtn = CatalogGlassButton(this, env, true).apply {
+            text = "复制设置"; tag = "recipe_copy"; icon(this, "copy", EditorPalette.background)
+            setOnClickListener { recipeMenuDialog?.dismiss(); showCopyOrSyncMaskSheet(syncAll = false) }
+        }
+        val pasteBtn = button(
+            if (copiedRecipe != null) "粘贴设置" else "粘贴设置（剪贴板为空）",
+            "recipe_paste", env
+        ) {
+            val clip = copiedRecipe ?: return@button
+            recipeMenuDialog?.dismiss()
+            val merged = copiedMask.apply(clip, currentRecipe())
+            applyRecipeToEditorState(merged)
+            val saved = persistActiveRecipe(true)
+            if (grainSettings.enabled && grainPreview == null) sourceUri?.let(::loadPhotoInternal)
+            else if (original != null) renderPreview()
+            if (saved) Toast.makeText(this, "已粘贴设置", Toast.LENGTH_SHORT).show()
+        }.apply {
+            icon(this, "paste"); isEnabled = copiedRecipe != null
+        }
+        val syncAllBtn = button("同步设置到全部照片 (${libraryPhotos.size} 张)", "recipe_sync_all", env) {
+            recipeMenuDialog?.dismiss(); showCopyOrSyncMaskSheet(syncAll = true)
+        }.apply { isEnabled = libraryPhotos.size > 1 }
+        val resetBtn = button("重置当前照片设置", "recipe_reset_current", env) {
+            recipeMenuDialog?.dismiss()
+            val fresh = PhotoRecipe(filmToken = defaultFilm()?.token ?: "", intensity = 100)
+            applyRecipeToEditorState(fresh)
+            var saved = true
+            activePhotoId?.let { id ->
+                val i = libraryPhotos.indexOfFirst { it.id == id }
+                if (i >= 0) {
+                    libraryPhotos[i] = libraryPhotos[i].copy(edited = false, recipe = fresh)
+                    saved = saveLibrary()
+                    refreshLibraryUi()
+                }
+            }
+            if (original != null) renderPreview()
+            if (saved) Toast.makeText(this, "已重置当前照片设置", Toast.LENGTH_SHORT).show()
+        }
+        val importMoreBtn = button("导入更多照片到图库", "recipe_import_more", env) {
+            recipeMenuDialog?.dismiss(); showImportSourceSheet()
+        }
+        val histToggle = CatalogGlassToggle(this, env).apply {
+            text = "显示直方图"
+            tag = "recipe_histogram_toggle"
+            isChecked = histogramUserEnabled
+            onCheckedChange = { checked ->
+                histogramUserEnabled = checked
+                preferences.edit().putBoolean("editor.histogramEnabled", checked).apply()
+                updateHistogramVisibility()
+            }
+        }
+        val closeBtn = button("取消", "recipe_close", env) { recipeMenuDialog?.dismiss() }
+
+        val listBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false; clipToPadding = false
+        }
+        listBody.addView(copyBtn, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(4) })
+        listBody.addView(pasteBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
+        listBody.addView(syncAllBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
+        listBody.addView(histToggle, LinearLayout.LayoutParams(-1, dp(58)).apply { bottomMargin = dp(4) })
+        listBody.addView(resetBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
+        listBody.addView(importMoreBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
+        listBody.addView(closeBtn, LinearLayout.LayoutParams(-1, dp(50)))
+        val menuScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            defaultFocusHighlightEnabled = false
+            isFocusable = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipChildren = false; clipToPadding = false
+            addView(listBody, FrameLayout.LayoutParams(-1, -2))
+        }
+        panel.addView(menuScroll, LinearLayout.LayoutParams(-1, -2))
+
+        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, env, panel)).create()
+        recipeMenuDialog = dialog
+        dialog.setOnDismissListener { recipeMenuDialog = null }
+        attachDialogOwners(dialog); dialog.show(); styleSheet(dialog)
+    }
+
+    private fun showCopyOrSyncMaskSheet(syncAll: Boolean) {
+        copyMaskDialog?.dismiss()
+        val source = currentRecipe()
+        val env = CatalogGlassEnvironment().apply { bitmap = glassEnvironment.bitmap }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(EditorPalette.surface)
+            setPadding(dp(18), dp(14), dp(18), dp(10))
+            clipChildren = false; clipToPadding = false
+        }
+        panel.addView(label(if (syncAll) "同步设置到全部照片" else "选择要复制的设置", 20f, EditorPalette.text).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setPadding(dp(4), 0, dp(4), dp(4))
+        })
+        panel.addView(label(
+            if (syncAll) "将把勾选的参数应用到图库中全部 ${libraryPhotos.size} 张照片。"
+            else "勾选的参数可在图库多选或单图精修时一键粘贴。",
+            12f, EditorPalette.muted
+        ).apply { setPadding(dp(4), 0, dp(4), dp(10)) })
+
+        val filmToggle = CatalogGlassToggle(this, env).apply {
+            text = "胶片与强度（${selectedFilm?.name ?: "默认"} · ${source.intensity}%）"
+            isChecked = copiedMask.includeFilm; tag = "mask_film"
+        }
+        val grainToggle = CatalogGlassToggle(this, env).apply {
+            text = if (source.grain.enabled) "颗粒设置（强度 ${source.grain.intensity}）" else "颗粒设置（关闭）"
+            isChecked = copiedMask.includeGrain; tag = "mask_grain"
+        }
+        val postToggle = CatalogGlassToggle(this, env).apply {
+            text = if (source.post.isIdentity) "调色与边框（默认）" else "调色与边框（已调整）"
+            isChecked = copiedMask.includePost; tag = "mask_post"
+        }
+        panel.addView(filmToggle, LinearLayout.LayoutParams(-1, dp(68)))
+        panel.addView(grainToggle, LinearLayout.LayoutParams(-1, dp(68)))
+        panel.addView(postToggle, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(8) })
+
+        val confirmBtn = CatalogGlassButton(this, env, true).apply {
+            text = if (syncAll) "同步到全部 ${libraryPhotos.size} 张照片" else "复制设置"
+            tag = if (syncAll) "confirm_sync_all" else "confirm_copy_settings"
+            setOnClickListener {
+                val mask = CopySettingsMask(filmToggle.isChecked, grainToggle.isChecked, postToggle.isChecked)
+                if (!mask.anySelected) {
+                    Toast.makeText(this@MainActivity, "请至少勾选一项设置", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                copiedMask = mask
+                if (syncAll) {
+                    persistActiveRecipe(true)
+                    for (i in libraryPhotos.indices) {
+                        val item = libraryPhotos[i]
+                        libraryPhotos[i] = item.copy(
+                            recipe = mask.apply(source, item.recipe),
+                            edited = true,
+                        )
+                    }
+                    val saved = saveLibrary()
+                    refreshLibraryUi()
+                    refreshEditorFilmstrip()
+                    if (saved) Toast.makeText(this@MainActivity, "已同步设置到全部 ${libraryPhotos.size} 张照片", Toast.LENGTH_SHORT).show()
+                } else {
+                    copiedRecipe = source
+                    refreshLibraryUi()
+                    Toast.makeText(this@MainActivity, "已复制设置，可在图库多选后粘贴", Toast.LENGTH_SHORT).show()
+                }
+                copyMaskDialog?.dismiss()
+            }
+        }
+        val cancelBtn = button("取消", "mask_cancel", env) { copyMaskDialog?.dismiss() }
+        panel.addView(confirmBtn, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(6) })
+        panel.addView(cancelBtn, LinearLayout.LayoutParams(-1, dp(54)))
+
+        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, env, panel)).create()
+        copyMaskDialog = dialog
+        dialog.setOnDismissListener { copyMaskDialog = null }
+        attachDialogOwners(dialog); dialog.show(); styleSheet(dialog)
+    }
+
+    private fun finishBatchSelection(message: String) {
+        pendingBatchItems = emptyList()
+        pendingExportTargetPhotos = emptyList()
+        pendingExportFilm = null
+        choosingDestination = false
+        status.text = message
+        updateControls()
+    }
+
+    private fun hasValidPersistedSafTree(uri: Uri?): Boolean {
+        if (uri == null) return false
+        return contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+    }
+
+    private fun formatSafTreeLabel(uri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return "已选择文件夹"
+        val clean = docId.substringAfter(':', docId).ifBlank { docId }
+        return clean.substringAfterLast('/').ifBlank { clean }
+    }
+
+    private fun showExportOptions(film: FilmChoice, batch: Boolean = false) {
+        val environment = CatalogGlassEnvironment().apply { bitmap = glassEnvironment.bitmap }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(EditorPalette.surface)
             setPadding(dp(16),dp(12),dp(16),dp(8))
             clipChildren = false; clipToPadding = false
         }
-        panel.addView(label("导出照片",21f,EditorPalette.text))
+        val batchCount = pendingExportTargetPhotos.size
+        panel.addView(label(if (batch) "批量导出 · $batchCount 张" else "导出照片",21f,EditorPalette.text).apply {
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        })
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false
         }
@@ -986,6 +2065,70 @@ class MainActivity : ComponentActivity() {
             addView(body,ViewGroup.LayoutParams(-1,-2))
         }
         panel.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        if (batch) {
+            val editedCount = pendingExportTargetPhotos.count { it.edited }
+            body.addView(label(
+                "每张照片将按各自已保存的胶片、颗粒与调色参数独立渲染（已单独调色 $editedCount / $batchCount 张）。",
+                12f, EditorPalette.muted
+            ).apply { setPadding(0, dp(4), 0, dp(12)) })
+        } else {
+            body.addView(label(currentRecipe().summary(film.name), 12f, EditorPalette.muted).apply {
+                setPadding(0, dp(4), 0, dp(10))
+            })
+        }
+
+        // Batch destination selector: MediaStore Gallery (default on API 29+) vs remembered SAF folder
+        var destSpinner: Spinner? = null
+        var safFolderRow: LinearLayout? = null
+        if (batch) {
+            body.addView(label("保存位置", 13f, EditorPalette.muted))
+            val supportsGallery = Build.VERSION.SDK_INT >= 29
+            val destOptions = if (supportsGallery) listOf("保存到系统相册（Pictures/CXO FilmPack）", "保存到自定义文件夹（SAF）")
+            else listOf("保存到自定义文件夹（SAF）")
+            val storedMode = preferences.getInt("export.batchDestMode", 0).coerceIn(0, destOptions.lastIndex)
+            val spinner = Spinner(this).apply {
+                tag = "export_destination"
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, destOptions)
+                setSelection(storedMode)
+            }
+            destSpinner = spinner
+            body.addView(spinner, LinearLayout.LayoutParams(-1, dp(52)))
+
+            val folderLabel = label("", 12f, EditorPalette.accent).apply {
+                maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            }
+            safPickerLabelView = folderLabel
+            fun refreshSafLabel() {
+                folderLabel.text = if (hasValidPersistedSafTree(safTreeUri)) {
+                    "已记住文件夹：${safTreeLabel.ifBlank { "已授权目录" }}"
+                } else {
+                    "尚未选择文件夹，点击开始后将弹出选择"
+                }
+            }
+            refreshSafLabel()
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(2), dp(4), dp(8))
+                addView(folderLabel, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(button("更改", "export_change_folder", environment) {
+                    safPickerForSettingsOnly = true
+                    launchBatchDestination()
+                }, LinearLayout.LayoutParams(dp(84), dp(46)))
+            }
+            safFolderRow = row
+            body.addView(row)
+            fun updateDestVisibility() {
+                val isSaf = !supportsGallery || spinner.selectedItemPosition == 1
+                row.visibility = if (isSaf) View.VISIBLE else View.GONE
+                refreshSafLabel()
+            }
+            updateDestVisibility()
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = updateDestVisibility()
+                override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            }
+        }
+
         body.addView(label("保存格式",13f,EditorPalette.muted))
         val format = Spinner(this).apply {
             tag = "export_format"
@@ -1032,7 +2175,7 @@ class MainActivity : ComponentActivity() {
             visibility = if(resolution.selectedItemPosition==edges.lastIndex) View.VISIBLE else View.GONE
         }
         body.addView(customEdge,LinearLayout.LayoutParams(-1,dp(56)))
-        body.addView(label("先完成胶片、颗粒与后处理，再缩小整张照片。低像素输出会让细颗粒自然融合；想保留明显颗粒，可提高颗粒尺寸后再导出。\n\nTIFF 当前为 8 位 RGB，无损但文件较大；不增加原图的色彩位深。",12f,EditorPalette.muted).apply {
+        body.addView(label("先完成调色、胶片、颗粒与边框，再缩小整张照片。低像素输出会让细颗粒自然融合；想保留明显颗粒，可提高颗粒尺寸后再导出。\n\nTIFF 当前为 8 位 RGB，无损但文件较大；不增加原图的色彩位深。",12f,EditorPalette.muted).apply {
             setPadding(0,dp(8),0,dp(12))
         })
         format.onItemSelectedListener = object:AdapterView.OnItemSelectedListener {
@@ -1045,40 +2188,116 @@ class MainActivity : ComponentActivity() {
             }
             override fun onNothingSelected(parent:AdapterView<*>?) = Unit
         }
-        var launched = false
-        val dialog = AlertDialog.Builder(this).setView(panel).create()
-        exportSettingsDialog = dialog
-        panel.addView(button("选择保存位置","export_confirm",environment) {
+        fun captureExportSettings(): ExportSettings? {
             val edge = if(resolution.selectedItemPosition==edges.lastIndex) {
                 val value = customEdge.text.toString().toIntOrNull()
                 if(value==null || value !in 1..65535) {
                     customEdge.error = "请输入1到65535之间的像素数"
-                    return@button
+                    return null
                 }
                 value
             } else edges[resolution.selectedItemPosition]
-            pendingExportSettings = ExportSettings(
+            val captured = ExportSettings(
                 format=if(format.selectedItemPosition==0) ExportFormat.JPEG else ExportFormat.TIFF,
                 jpegQuality=quality.progress+1,maxLongEdge=edge)
-            preferences.edit().putString("export.format",pendingExportSettings.format.name)
-                .putInt("export.quality",pendingExportSettings.jpegQuality)
+            pendingExportSettings = captured
+            preferences.edit().putString("export.format",captured.format.name)
+                .putInt("export.quality",captured.jpegQuality)
                 .putInt("export.longEdge",edge).apply()
-            launched = true
-            dialog.dismiss()
-            launchExportDestination(film)
-        },LinearLayout.LayoutParams(-1,dp(64)))
-        panel.addView(button("取消","export_cancel",environment) {dialog.dismiss()},LinearLayout.LayoutParams(-1,dp(56)))
+            return captured
+        }
+
+        var launched = false
+        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, environment, panel)).create()
+        exportSettingsDialog = dialog
+
+        if (!batch && Build.VERSION.SDK_INT >= 29) {
+            panel.addView(CatalogGlassButton(this, environment, true).apply {
+                text = "直接保存到相册"; tag = "export_to_gallery"
+                setOnClickListener {
+                    val captured = captureExportSettings() ?: return@setOnClickListener
+                    val uri = sourceUri ?: return@setOnClickListener
+                    val name = libraryPhotos.firstOrNull { it.id == activePhotoId }?.displayName
+                    val item = BatchPhotoItem(
+                        uri = uri,
+                        settings = BatchPhotoSettings(film, pendingExportIntensity, pendingExportGrain, pendingExportPost, captured),
+                        displayName = name,
+                    )
+                    launched = true
+                    choosingDestination = false
+                    pendingExportFilm = null
+                    dialog.dismiss()
+                    exportBatchItems(listOf(item), MediaStoreBatchPhotoDestination(applicationContext), "系统相册 (Pictures/CXO FilmPack)")
+                }
+            }, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(4) })
+        }
+
+        panel.addView(CatalogGlassButton(this, environment, batch || Build.VERSION.SDK_INT < 29).apply {
+            text = if (batch) "开始批量导出 · $batchCount 张" else "另存为文件…"
+            tag = "export_confirm"
+            setOnClickListener {
+                val captured = captureExportSettings() ?: return@setOnClickListener
+                if (batch) {
+                    val supportsGallery = Build.VERSION.SDK_INT >= 29
+                    val mode = destSpinner?.selectedItemPosition ?: 0
+                    preferences.edit().putInt("export.batchDestMode", mode).apply()
+                    val useGallery = supportsGallery && mode == 0
+                    val items = pendingExportTargetPhotos.mapNotNull { photo ->
+                        val resolvedFilm = filmForToken(photo.recipe.filmToken) ?: film
+                        BatchPhotoItem(
+                            uri = photo.uri,
+                            settings = BatchPhotoSettings(
+                                film = resolvedFilm,
+                                intensity = photo.recipe.intensity,
+                                grain = photo.recipe.grain,
+                                post = photo.recipe.post,
+                                export = captured,
+                            ),
+                            displayName = photo.displayName,
+                        )
+                    }
+                    if (items.isEmpty()) return@setOnClickListener
+                    launched = true
+                    dialog.dismiss()
+                    if (useGallery) {
+                        choosingDestination = false
+                        pendingExportTargetPhotos = emptyList()
+                        exitMultiSelect()
+                        exportBatchItems(items, MediaStoreBatchPhotoDestination(applicationContext), "系统相册 (Pictures/CXO FilmPack)")
+                    } else {
+                        val existingTree = safTreeUri
+                        if (hasValidPersistedSafTree(existingTree) && existingTree != null) {
+                            choosingDestination = false
+                            pendingExportTargetPhotos = emptyList()
+                            exitMultiSelect()
+                            exportBatchItems(items, DocumentBatchPhotoDestination(applicationContext, existingTree), "文件夹 · ${safTreeLabel.ifBlank { "自定义目录" }}")
+                        } else {
+                            pendingBatchItems = items
+                            safPickerForSettingsOnly = false
+                            launchBatchDestination()
+                        }
+                    }
+                } else {
+                    launched = true
+                    dialog.dismiss()
+                    launchExportDestination(film)
+                }
+            }
+        }, LinearLayout.LayoutParams(-1, dp(62)))
+        panel.addView(button("取消","export_cancel",environment) {dialog.dismiss()},LinearLayout.LayoutParams(-1,dp(54)))
         dialog.setOnDismissListener {
             exportSettingsDialog = null
+            safPickerLabelView = null
             if(!launched) {
                 choosingDestination = false; pendingExportFilm = null
+                if(batch) pendingExportTargetPhotos = emptyList()
                 if(!destroyed) updateControls()
             }
         }
         updateQuality()
         attachDialogOwners(dialog); dialog.show(); styleSheet(dialog)
         dialog.window?.apply {
-            setLayout(-1,(resources.displayMetrics.heightPixels*.78f).toInt())
+            setLayout(-1,(resources.displayMetrics.heightPixels*.82f).toInt())
             clearFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
@@ -1097,6 +2316,17 @@ class MainActivity : ComponentActivity() {
             choosingDestination = false; pendingExportFilm = null
             status.text = "无法打开保存位置，请稍后重试。"
             updateControls()
+        }
+    }
+
+    private fun launchBatchDestination() {
+        try {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
+            }, REQUEST_BATCH_DESTINATION)
+        } catch (_: Exception) {
+            finishBatchSelection("无法打开保存文件夹，请稍后重试。")
         }
     }
 
@@ -1296,7 +2526,7 @@ class MainActivity : ComponentActivity() {
         dialog.setOnShowListener {
             panel.requestFocus();grainScroll.post {grainScroll.scrollTo(0,0)}
             apply.setOnClickListener {
-                if(publish(false)) {committed=true;grainSettings.save(preferences);dialog.dismiss();updateControls()}
+                if(publish(false)) {committed=true;grainSettings.save(preferences);persistActiveRecipe(true);dialog.dismiss();updateControls()}
             }
             source.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
@@ -1319,7 +2549,89 @@ class MainActivity : ComponentActivity() {
     @Deprecated("Platform Activity result callback remains supported without extra dependencies")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_GRAIN_PACK) {
+        if (requestCode == REQUEST_IMPORT_PHOTOS) {
+            choosingDestination = false
+            val selected = buildList {
+                data?.clipData?.let { clip -> for (i in 0 until clip.itemCount) add(clip.getItemAt(i).uri) }
+                data?.data?.let(::add)
+            }.distinct()
+            if (resultCode != RESULT_OK || selected.isEmpty()) {
+                updateControls()
+                refreshLibraryUi()
+            } else {
+                val existingUris = libraryPhotos.map { it.uriString }.toSet()
+                val baseRecipe = PhotoRecipe(filmToken = defaultFilm()?.token ?: "", intensity = 100)
+                val added = mutableListOf<LibraryPhoto>()
+                var temporaryAccess = 0
+                val wasEmpty = libraryPhotos.isEmpty()
+                for (uri in selected) {
+                    if (uri.scheme == "content") {
+                        runCatching {
+                            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        if (contentResolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) temporaryAccess++
+                    }
+                    if (uri.toString() !in existingUris) {
+                        added += libraryStore.createEntry(uri, baseRecipe)
+                    }
+                }
+                if (added.isNotEmpty()) {
+                    libraryPhotos.addAll(0, added)
+                    saveLibrary()
+                }
+                updateControls()
+                refreshLibraryUi()
+                if (wasEmpty && added.size == 1 && !multiSelectMode) {
+                    openLibraryPhoto(added.first())
+                } else if (added.isNotEmpty() && librarySaveFailure == null) {
+                    Toast.makeText(this, "已导入 ${added.size} 张照片到图库", Toast.LENGTH_SHORT).show()
+                } else if (added.isEmpty()) {
+                    Toast.makeText(this, "所选照片已在图库中", Toast.LENGTH_SHORT).show()
+                }
+                if (temporaryAccess > 0) Toast.makeText(this,
+                    "$temporaryAccess 张照片未获长期读取授权，重启后可能需要从文件重新选择。原图不会被复制。", Toast.LENGTH_LONG).show()
+            }
+        } else if (requestCode == REQUEST_BATCH_DESTINATION) {
+            val directory = data?.data
+            if (resultCode == RESULT_OK && directory != null) {
+                runCatching {
+                    when (data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION -> contentResolver.takePersistableUriPermission(directory, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION -> contentResolver.takePersistableUriPermission(directory, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ->
+                            contentResolver.takePersistableUriPermission(directory, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    }
+                }
+                val labelText = formatSafTreeLabel(directory)
+                val remembered = hasValidPersistedSafTree(directory)
+                safTreeUri = directory.takeIf { remembered }
+                safTreeLabel = if (remembered) labelText else ""
+                preferences.edit()
+                    .putString("export.safTreeUri", safTreeUri?.toString())
+                    .putString("export.safTreeLabel", safTreeLabel)
+                    .apply()
+                safPickerLabelView?.text = if (remembered) "已记住文件夹：$labelText" else "本次文件夹：$labelText（下次需重新选择）"
+                if (!remembered) Toast.makeText(this, "文件夹未获长期写入授权，下次导出需重新选择。", Toast.LENGTH_LONG).show()
+                if (safPickerForSettingsOnly) {
+                    safPickerForSettingsOnly = false
+                } else {
+                    val items = pendingBatchItems.toList()
+                    pendingBatchItems = emptyList()
+                    pendingExportTargetPhotos = emptyList()
+                    choosingDestination = false
+                    if (items.isNotEmpty() && processor != null) {
+                        exitMultiSelect()
+                        exportBatchItems(items, DocumentBatchPhotoDestination(applicationContext, directory), "文件夹 · $labelText")
+                    } else finishBatchSelection("编辑状态已重建，请重新导出。")
+                }
+            } else {
+                if (safPickerForSettingsOnly) {
+                    safPickerForSettingsOnly = false
+                } else {
+                    finishBatchSelection(if (resultCode == RESULT_OK) "编辑状态已重建，请重新导出。" else "已取消批量保存")
+                }
+            }
+        } else if (requestCode == REQUEST_GRAIN_PACK) {
             choosingDestination = false
             val uri = data?.data
             if (resultCode == RESULT_OK && uri != null) importGrainPack(uri)
@@ -1402,6 +2714,186 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showBatchProgressDialog(total: Int, destinationLabel: String) {
+        batchProgressDialog?.dismiss()
+        batchCancelArmed = false
+        val env = CatalogGlassEnvironment().apply { bitmap = glassEnvironment.bitmap }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(EditorPalette.surface)
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+            clipChildren = false; clipToPadding = false
+        }
+        val titleView = label(if (total > 1) "正在批量导出 · $total 张" else "正在导出照片", 20f, EditorPalette.text).apply {
+            tag = "batch_progress_title"
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        panel.addView(titleView)
+
+        val itemRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(12), 0, dp(10))
+        }
+        val thumbView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = EditorPalette.rounded(0xFF1A1410.toInt(), dp(10).toFloat())
+            clipToOutline = true
+        }
+        itemRow.addView(thumbView, LinearLayout.LayoutParams(dp(58), dp(58)).apply { marginEnd = dp(12) })
+        val detailCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val detailView = label("准备处理…", 13f, EditorPalette.text).apply {
+            tag = "batch_progress_detail"
+            maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        }
+        val statsView = label("目标：$destinationLabel", 11f, EditorPalette.muted).apply {
+            tag = "batch_progress_stats"
+            setPadding(0, dp(4), 0, 0)
+        }
+        detailCol.addView(detailView)
+        detailCol.addView(statsView)
+        itemRow.addView(detailCol, LinearLayout.LayoutParams(0, -2, 1f))
+        panel.addView(itemRow)
+
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(EditorPalette.accent)
+        }
+        panel.addView(bar, LinearLayout.LayoutParams(-1, dp(8)).apply { bottomMargin = dp(12) })
+
+        val failureText = label("", 12f, EditorPalette.text).apply {
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        val failureScroll = ScrollView(this).apply {
+            visibility = View.GONE
+            background = EditorPalette.rounded(0x28000000, dp(10).toFloat())
+            addView(failureText)
+        }
+        panel.addView(failureScroll, LinearLayout.LayoutParams(-1, dp(140)).apply { bottomMargin = dp(10) })
+
+        val actionBtn = button("取消导出", "batch_progress_action", env) {
+            if (!batchExporting) {
+                batchProgressDialog?.dismiss()
+            } else if (total > 1 && !batchCancelArmed) {
+                batchCancelArmed = true
+                batchProgressCancel?.text = "再次点击确认取消"
+            } else {
+                cancelWork()
+                batchProgressCancel?.isEnabled = false
+                batchProgressCancel?.text = "正在取消…"
+            }
+        }
+        panel.addView(actionBtn, LinearLayout.LayoutParams(-1, dp(60)))
+
+        batchProgressThumb = thumbView
+        batchProgressTitle = titleView
+        batchProgressDetail = detailView
+        batchProgressStats = statsView
+        batchProgressBar = bar
+        batchProgressCancel = actionBtn
+        batchProgressFailureScroll = failureScroll
+        batchProgressFailureText = failureText
+
+        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, env, panel)).create()
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+        batchProgressDialog = dialog
+        dialog.setOnDismissListener {
+            batchProgressDialog = null
+            batchProgressThumb = null; batchProgressTitle = null; batchProgressDetail = null
+            batchProgressStats = null; batchProgressBar = null; batchProgressCancel = null
+            batchProgressFailureScroll = null; batchProgressFailureText = null
+        }
+        attachDialogOwners(dialog); dialog.show(); styleSheet(dialog)
+    }
+
+    private fun exportBatchItems(items: List<BatchPhotoItem>, destination: BatchPhotoDestination, destinationLabel: String) {
+        val engine = processor ?: return
+        val identifiers = grainIdentifiers.toList()
+        previewGeneration.incrementAndGet()
+        previewBarrier.incrementAndGet();pendingPreview=null;previewInteraction=false
+        rendering = false
+        exporting = true; batchExporting = true
+        exportCancelled.set(false)
+        lastBatchPercent = 0; progress.progress = 0
+        status.text = "准备导出 ${items.size} 张照片…"
+        updateControls()
+        showBatchProgressDialog(items.size, destinationLabel)
+        worker.execute {
+            try {
+                val result = BatchPhotoExporter(applicationContext, engine, requireNotNull(grainStore), identifiers).runItems(
+                    items, destination, { state ->
+                        runOnUiThread {
+                            if (!destroyed && batchExporting) {
+                                lastBatchPercent = state.percent
+                                progress.progress = state.percent
+                                batchProgressBar?.progress = state.percent
+                                state.uri?.let { u ->
+                                    libraryPhotos.firstOrNull { it.uriString == u.toString() }?.let { lp ->
+                                        libraryThumbs[lp.id]?.let { bmp -> batchProgressThumb?.setImageBitmap(bmp) }
+                                    }
+                                }
+                                if (!exportCancelled.get()) {
+                                    status.text = "${state.index}/${state.total} · ${state.name} · ${state.itemPercent}%\n" +
+                                        "已保存 ${state.succeeded} · 失败 ${state.failed} · ${formatSeconds(state.elapsedMillis)} 秒"
+                                    batchProgressDetail?.text = "${state.index} / ${state.total} · ${state.name} · ${state.itemPercent}%"
+                                    batchProgressStats?.text = "已保存 ${state.succeeded} · 失败 ${state.failed} · ${formatSeconds(state.elapsedMillis)} 秒"
+                                }
+                            }
+                        }
+                    }, { destroyed || exportCancelled.get() })
+                runOnUiThread {
+                    if (!destroyed) {
+                        exporting = false; batchExporting = false
+                        val summary = "${if(result.cancelled) "已取消导出" else "导出完成"} · 已保存 ${result.succeeded} · 失败 ${result.failures.size}" +
+                            if(result.remaining > 0) " · 未处理 ${result.remaining}" else ""
+                        status.text = "$summary\n${formatSeconds(result.elapsedMillis)} 秒"
+                        batchProgressTitle?.text = if (result.cancelled) "已取消导出" else "导出完成"
+                        batchProgressBar?.progress = if (result.cancelled) lastBatchPercent else 100
+                        batchProgressDetail?.text = "已保存 ${result.succeeded} 张到 $destinationLabel"
+                        batchProgressStats?.text = "失败 ${result.failures.size}${if (result.remaining > 0) " · 未处理 ${result.remaining}" else ""} · 用时 ${formatSeconds(result.elapsedMillis)} 秒"
+                        if (result.failures.isNotEmpty()) {
+                            batchProgressFailureText?.text = result.failures.joinToString("\n\n") { "${it.name}\n${it.reason}" }
+                            batchProgressFailureScroll?.visibility = View.VISIBLE
+                        }
+                        batchProgressCancel?.isEnabled = true
+                        batchProgressCancel?.text = "完成"
+                        batchProgressDialog?.setCancelable(true)
+                        batchProgressDialog?.setCanceledOnTouchOutside(true)
+                        updateControls()
+                    }
+                }
+            } catch (failure: Exception) {
+                runOnUiThread {
+                    if (!destroyed) {
+                        exporting = false; batchExporting = false
+                        val msg = failure.message ?: "请重新选择保存位置"
+                        status.text = "批量导出失败：$msg"
+                        batchProgressTitle?.text = "导出失败"
+                        batchProgressDetail?.text = msg
+                        batchProgressCancel?.isEnabled = true
+                        batchProgressCancel?.text = "关闭"
+                        batchProgressDialog?.setCancelable(true)
+                        batchProgressDialog?.setCanceledOnTouchOutside(true)
+                        updateControls()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showBatchFailures(result: BatchPhotoResult) {
+        val details = result.failures.joinToString("\n\n") { "${it.name}\n${it.reason}" }
+        val scroll = ScrollView(this).apply {
+            addView(label(details, 13f, EditorPalette.text).apply {setPadding(dp(20),dp(12),dp(20),dp(12))})
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("未能处理的照片 · ${result.failures.size}")
+            .setView(scroll).setPositiveButton("完成", null).create()
+        batchResultDialog = dialog
+        dialog.setOnDismissListener {batchResultDialog = null}
+        attachDialogOwners(dialog);dialog.show();styleSheet(dialog)
+        dialog.window?.setLayout(-1, minOf(dp(500), (resources.displayMetrics.heightPixels*.7f).toInt()))
+    }
+
     private fun cancelWork() {
         if (importingPack) {
             packCancelled.set(true); cancelButton.isEnabled=false; status.text="正在取消资源包导入…"
@@ -1410,7 +2902,7 @@ class MainActivity : ComponentActivity() {
         if (exporting) {
             exportCancelled.set(true)
             cancelButton.isEnabled = false
-            status.text = "正在取消保存…"
+            status.text = if (batchExporting) "正在取消批量处理…已保存的照片会保留。" else "正在取消保存…"
             return
         }
         if (loading) {
@@ -1436,6 +2928,7 @@ class MainActivity : ComponentActivity() {
         photoInfo.text = original?.let {
             "预览 ${it.width} × ${it.height} · ${if (showOriginal || rendered == null) "原图" else "胶片效果"}"
         } ?: ""
+        updateHistogramVisibility()
         // Keep normal strong references until no view or worker needs a bitmap. Android's GC
         // reclaims replaced/stale previews; explicit recycle could invalidate an in-flight draw.
     }
@@ -1445,55 +2938,67 @@ class MainActivity : ComponentActivity() {
         importButton.isEnabled = processor != null && !locked
         filmButton.isEnabled = films.isNotEmpty() && !locked
         filmButton.text = selectedFilm?.let {
-            android.text.SpannableString("${it.name}\n${it.category}${if(it.experimental) " · 实验效果" else ""}").apply {
-                val start=it.name.length+1
-                setSpan(android.text.style.AbsoluteSizeSpan(10,true),start,length,0)
-                setSpan(android.text.style.ForegroundColorSpan(EditorPalette.muted),start,length,0)
-            }
+            "${it.name} · ${it.category}${if (it.experimental) " · 实验" else ""}"
         } ?: "选择胶片"
-        editorDrawerTitle?.text=if(editorModule==1) "后处理 · ${if(postSettings.isIdentity) "未调整" else "已调整"}" else "胶片与风格 · ${selectedFilm?.name ?: "选择胶片"}"
-        filmModuleButton.isEnabled=!locked;postModuleButton.isEnabled=!locked
+        filmModuleButton.isEnabled=!locked
+        if (::grainModuleButton.isInitialized) grainModuleButton.isEnabled=!locked
+        postModuleButton.isEnabled=!locked
         postPanel?.isEnabled=!locked
         exportButton.isEnabled = precisePreviewReady && rendered != null && selectedFilm != null && !loading && !rendering && !locked
         intensitySlider.isEnabled = original != null && !locked
         resetIntensityButton.isEnabled = original != null && !locked && intensity != 100
         grainButton.isEnabled = processor != null && !locked
-        grainButton.text = if (!grainSettings.enabled) "颗粒 · 关闭" else
+        if (::editorRecipeButton.isInitialized) editorRecipeButton.isEnabled = processor != null && !locked
+        val grainText = if (!grainSettings.enabled) "颗粒 · 关闭" else
             "颗粒 ${grainSettings.intensity} · " + if (grainSettings.identifier.isEmpty()) "跟随胶片" else grainDisplayName(grainSettings.identifier)
+        grainButton.text = grainText
+        grainSummaryLabel?.text = if (!grainSettings.enabled) "当前未开启胶片颗粒 · 点击下方配置" else "当前：$grainText"
         updateFilmStrip()
+        refreshLibraryUi()
         val busy = loading || rendering || exporting || importingPack
+        if (!busy && librarySaveFailure != null) status.text = "图库保存失败：$librarySaveFailure。当前设置仍在内存中，请从图库重试。"
+        editorStatusOverlay?.visibility = if (busy || status.text.isNotBlank()) View.VISIBLE else View.GONE
         if(busy)window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if(!busy && !locked && ::filmScroll.isInitialized) {
             // Resume viewport work after cancellation, failed render or export too.
             filmScroll.removeCallbacks(thumbnailRefresh);filmScroll.postDelayed(thumbnailRefresh,90)
         }
-        progress.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+        progress.visibility = if (busy) View.VISIBLE else View.GONE
         progress.isIndeterminate = loading
-        cancelButton.visibility = if (busy) View.VISIBLE else View.INVISIBLE
+        if(batchExporting) progress.progress = lastBatchPercent
+        cancelButton.visibility = if (busy) View.VISIBLE else View.GONE
         cancelButton.isEnabled = busy && !(exporting && exportCancelled.get()) && !(importingPack && packCancelled.get())
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        persistActiveRecipe(markEdited = false)
         super.onSaveInstanceState(outState)
         outState.putString("uri", sourceUri?.toString())
         outState.putString("film", selectedFilm?.token ?: restoredFilmToken)
         outState.putInt("intensity", intensity)
+        outState.putBoolean("inEditor", inEditor)
+        outState.putString("activePhotoId", activePhotoId)
     }
 
     override fun onPause() {
+        persistActiveRecipe(markEdited = false)
         photo.cancelComparison()
         super.onPause()
     }
 
     override fun onDestroy() {
         destroyed = true
+        histogramGeneration.incrementAndGet()
         imageGeneration.incrementAndGet()
         previewGeneration.incrementAndGet()
         exportCancelled.set(true)
         previewBarrier.incrementAndGet();pendingPreview=null
         packCancelled.set(true)
         exportSettingsDialog?.dismiss()
+        libraryRecoveryDialog?.dismiss()
+        batchResultDialog?.dismiss();importSourceDialog?.dismiss()
+        recipeMenuDialog?.dismiss();copyMaskDialog?.dismiss();batchProgressDialog?.dismiss()
         postDialog?.dismiss()
         filmInfoDialog?.dismiss()
         filmDialog?.dismiss()
@@ -1502,6 +3007,10 @@ class MainActivity : ComponentActivity() {
         photo.setImageDrawable(null)
         original = null
         rendered = null
+        thumbExecutor.shutdownNow()
+        histogramExecutor.shutdownNow()
+        libraryThumbs.values.forEach { it.recycle() }
+        libraryThumbs.clear()
         // Queued work observes destroyed/generation flags, then the same worker
         // closes resources. Do not race a close against an active preparation.
         worker.execute { previewBaseCache.close();grainStore?.close(); grainStore=null; processor?.close(); processor=null }
@@ -1528,6 +3037,7 @@ class MainActivity : ComponentActivity() {
         updateIntensityLabel()
         if (::intensitySlider.isInitialized && intensitySlider.progress != intensity) intensitySlider.progress = intensity
         applyingIntensity = false
+        persistActiveRecipe(true)
         if (render && original != null) renderPreview() else updateControls()
     }
 
@@ -1535,5 +3045,7 @@ class MainActivity : ComponentActivity() {
         private const val REQUEST_PHOTO = 101
         private const val REQUEST_EXPORT = 102
         private const val REQUEST_GRAIN_PACK = 103
+        private const val REQUEST_IMPORT_PHOTOS = 104
+        private const val REQUEST_BATCH_DESTINATION = 105
     }
 }

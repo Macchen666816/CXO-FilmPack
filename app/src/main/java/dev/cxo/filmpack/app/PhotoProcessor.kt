@@ -318,27 +318,64 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         return render
     }
 
+    /** Input arrays belong to a tile/row worker, never to a retained source. */
+    private fun developedRgbTransform(film: FilmChoice, intensity: Int,
+                                      settings: PostProcessSettings): (ShortArray, FloatArray, Int, Int) -> Unit {
+        val filmTransform: (ShortArray, FloatArray, Int, Int) -> Unit = if (intensity == 0) {
+            { input, output, _, _ ->
+                for (i in input.indices) output[i] = (input[i].toInt() and 65535) / 65535f
+            }
+        } else transform(film, intensity)
+        if (settings.isIdentity) return filmTransform
+        val development = PostProcessTransform.cached(settings)
+        return { input, output, width, x ->
+            development.applyRgb16InPlace(input)
+            filmTransform(input, output, width, x)
+        }
+    }
+
+    /** Zero bypasses the film/CMM roundtrip. Grain still runs in its calibrated
+     * working space; add only its sRGB delta so a zero grain delta cannot tint the base. */
+    private fun finishRgbOutput(values: FloatArray, width: Int, x: Int, intensity: Int,
+                                hasGrain: Boolean, applyGrain: (FloatArray) -> Unit) {
+        if (intensity != 0) {
+            applyGrain(values)
+            outputCmm.render(values, values)
+            return
+        }
+        if (!hasGrain) return
+        val codes = ShortArray(values.size) { (values[it] * 65535f).roundToInt().coerceIn(0,65535).toShort() }
+        val baseline = FloatArray(values.size)
+        entry.renderRgb16ExactSampling0(codes, baseline, width, x)
+        val grained = baseline.copyOf()
+        applyGrain(grained)
+        outputCmm.render(baseline, baseline)
+        outputCmm.render(grained, grained)
+        for (i in values.indices) values[i] = (values[i] + grained[i] - baseline[i]).coerceIn(0f,1f)
+    }
+
     fun render(source: Bitmap, film: FilmChoice, progress: (Int) -> Unit, cancelled: () -> Boolean,
                intensity: Int = 100, grain: PhotoGrainLayer? = null, rawUri: Uri? = null,
-               post: PostEditingSettings = PostEditingSettings()): Bitmap {
+               post: PostEditingSettings = PostEditingSettings(), interactive: Boolean = false): Bitmap {
         checkCancelled(cancelled)
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
         if (rawUri != null) {
             rawStore.openAppleProRaw(rawUri, cancelled)?.use { raw ->
                 grain?.requireDimensions(source.width, source.height)
                 val result = renderProfiledDngPreview(raw, source.width, source.height,
-                    dngTransform(raw, film, intensity, cancelled), grain, cancelled)
+                    dngTransform(raw, film, intensity, cancelled, post.development, interactive), grain, cancelled)
                 progress(100)
                 return applyPostEditing(context, result, post, cancelled)
             }
             rawStore.openCameraIfRaw(rawUri, cancelled)?.use { raw ->
-                rawPipeline.requireSupported(raw, film)
+                rawPipeline.requireSupported(raw, if (intensity == 0) null else film)
                 progress(10)
                 grain?.requireDimensions(source.width, source.height)
                 val result = rawPipeline.renderPreview(raw, film,
                     max(source.width, source.height).coerceAtLeast(1),
                     source.width.toLong() * source.height, cancelled, intensity,
-                    targetDisplaySize = source.width to source.height) { row, width, y ->
+                    targetDisplaySize = source.width to source.height, development = post.development,
+                    interactive = interactive) { row, width, y ->
                     grain?.renderPreviewSourceLayout(row, row, width, 0, y)
                 }
                 val edited=applyPostEditing(context,result,post,cancelled)
@@ -347,7 +384,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
             }
         }
         grain?.requireDimensions(source.width,source.height)
-        val apply = transform(film,intensity)
+        val apply = developedRgbTransform(film,intensity,post.development)
         val total = source.width.toLong()*source.height
         var completed = 0L; var last = -1
         val result = BitmapFilmAdapter(256,16).renderSrgb16(source,transform = Srgb16TileTransform { input,output,count,x,y,width ->
@@ -355,8 +392,9 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
             val src = if (input.size == count*3) input else input.copyOf(count*3)
             val dst = if (output.size == count*3) output else FloatArray(count*3)
             apply(src,dst,width,x)
-            grain?.kernel?.renderNormalizedRgb(dst,dst,width,x,y)
-            outputCmm.render(dst,dst)
+            finishRgbOutput(dst, width, x, intensity, grain != null) { values ->
+                grain?.kernel?.renderNormalizedRgb(values,values,width,x,y)
+            }
             if (dst !== output) dst.copyInto(output)
             completed += count
             val percent = (completed*100/total).toInt()
@@ -381,11 +419,11 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
             }
             rawStore.openAppleProRaw(sourceUri, cancelled)?.use { source ->
                 return exportRgb16Rows(source.width, source.height, source.orientation,
-                    source::readRows, dngTransform(source, film, intensity, cancelled), "Apple-ProRAW", film, outputUri,
+                    source::readRows, dngTransform(source, film, intensity, cancelled, post.development), "Apple-ProRAW", film, outputUri,
                     progress, cancelled, grain, start, post, settings)
             }
             rawStore.openCameraIfRaw(sourceUri, cancelled)?.use { source ->
-                rawPipeline.requireSupported(source, film)
+                rawPipeline.requireSupported(source, if (intensity == 0) null else film)
                 return exportRawCamera(source, film, outputUri, progress, cancelled, intensity, grain, start, post, settings)
             }
             // JPEG/PNG can be decoded in bounded strips and encoded MCU-by-MCU.
@@ -395,7 +433,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                 if (grain != null) {
                     grain.requireSource(source.width,source.height,source.orientation)
                 }
-                val apply = transform(film,intensity)
+                val apply = developedRgbTransform(film,intensity,post.development)
                 val width = source.width
                 val postRenderer=if(post.isIdentity)null else PostEditingRenderer(context,post,width,source.height,source.orientation)
                 var readNanos = 0L; var packNanos = 0L; var computeNanos = 0L; var quantizeNanos = 0L
@@ -408,8 +446,9 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                 val pixels = IntArray(width*batchRows)
                 var batchTop = -1
                 ParallelFilmTransform(apply,cancelled,after = { tile,w,x,y ->
-                    grain?.renderSourceLayout(tile,tile,w,x,y)
-                    outputCmm.render(tile,tile)
+                    finishRgbOutput(tile, w, x, intensity, grain != null) { values ->
+                        grain?.renderSourceLayout(values,values,w,x,y)
+                    }
                 },workers=exportWorkers).use { parallel ->
                     resolver.openOutputStream(outputUri,"wt")?.use { stream ->
                         ExportImageWriter.write(stream,width,source.height,source.orientation,settings,nativeJpegEnabled=useNativeJpeg,cancelled=cancelled) { top,count,argb ->
@@ -493,12 +532,13 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         }
     }
 
-    private fun dngTransform(source: RawSrgb16Photo, film: FilmChoice?, intensity: Int,
-                             cancelled: () -> Boolean): (ShortArray, FloatArray, Int, Int) -> Unit =
+    internal fun dngTransform(source: RawSrgb16Photo, film: FilmChoice?, intensity: Int,
+                             cancelled: () -> Boolean, development: PostProcessSettings = PostProcessSettings(),
+                             interactive: Boolean = false): (ShortArray, FloatArray, Int, Int) -> Unit =
         rawPipeline.prepareDngRows(source, film, intensity,
             dev.cxo.filmpack.core.DngRenderingProfile.sensorToWorking(),
             dev.cxo.filmpack.core.DngRenderingProfile.filmExtraMatrix(),
-            dev.cxo.filmpack.core.DngRenderingProfile.originalRenderer(), cancelled)
+            dev.cxo.filmpack.core.DngRenderingProfile.originalRenderer(), cancelled, development, interactive)
 
     private fun decodeDngPreview(source: RawSrgb16Photo, maxEdge: Int, maxPixels: Long,
                                  cancelled: () -> Boolean, level: Int? = null): Bitmap {
@@ -515,6 +555,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
     private fun renderProfiledDngPreview(source: RawSrgb16Photo, displayWidth: Int, displayHeight: Int,
                                          apply: (ShortArray, FloatArray, Int, Int) -> Unit,
                                          grain: PhotoGrainLayer?, cancelled: () -> Boolean): Bitmap {
+        val frameStarted = SystemClock.elapsedRealtime()
         val width = if (source.orientation >= 5) displayHeight else displayWidth
         val height = if (source.orientation >= 5) displayWidth else displayHeight
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -540,7 +581,9 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                 bitmap.setPixels(pixels, 0, width, 0, y, width, 1)
             }
             checkCancelled(cancelled)
-            return source.applyOrientation(bitmap)
+            val result = source.applyOrientation(bitmap)
+            android.util.Log.i("CXOPerf", "RAW_PREVIEW domain=ProRAW output=${result.width}x${result.height} frameMs=${SystemClock.elapsedRealtime() - frameStarted}")
+            return result
         } catch (failure: Throwable) { bitmap.recycle(); throw failure }
     }
 
@@ -554,7 +597,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
     private fun exportRawCamera(source: RawCameraLinear16Photo, film: FilmChoice, outputUri: Uri,
                                 progress: (Int) -> Unit, cancelled: () -> Boolean, intensity: Int,
                                 grain: PhotoGrainLayer?, start: Long, post: PostEditingSettings, settings: ExportSettings): ExportResult {
-        val apply = rawPipeline.prepareRows(source, film, intensity, cancelled)
+        val apply = rawPipeline.prepareRows(source, film, intensity, post.development, cancelled)
         val scratch = ThreadLocal<RawExportScratch>()
         return exportRgb16Rows(source.width, source.height, source.orientation, source::readRows,
             { rawInput, output, _, _ ->

@@ -4,9 +4,10 @@ import android.graphics.Bitmap
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
 
-/** Worker-owned film/grain output, before post editing. Never lend its buffers
+/** Worker-owned developed film/grain output, before output decorations. Never lend its buffers
  * to views or the destructive post renderer. At most one full and one small
- * base are retained. Changing post parameters does not invalidate either. */
+ * base are retained. The key includes development settings; only decorations
+ * may reuse an existing film output. */
 internal class PreviewBaseCache(private val interactiveEdge: Int = 640) : java.io.Closeable {
     private var fullKey: Any? = null
     private var full: Bitmap? = null

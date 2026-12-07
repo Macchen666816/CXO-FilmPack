@@ -133,7 +133,7 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         android.util.Log.i("CXOLivePreview","film first_ms="+first+" final=exact")
         report("film",first)
     }
-    fun testRawPostChangesReuseCameraPipelineAndFinalIsPrecise() {
+    fun testRawDevelopmentRerendersFilmAndFinalIsPrecise() {
         val raw=File(instrumentation.targetContext.cacheDir,"raw-fixtures/P1035087.RW2")
         val args=(instrumentation as android.test.InstrumentationTestRunner).arguments
         val uri=args.getString("liveRawSource")?.let(Uri::parse) ?: Uri.fromFile(raw).also {
@@ -145,7 +145,7 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         val slider=find(root,"post_brightness") as CatalogGlassSlider
         val baseline=bitmap(a);val down=SystemClock.uptimeMillis();touch(slider,MotionEvent.ACTION_DOWN,down)
         val started=SystemClock.uptimeMillis();main {slider.progress=125}
-        waitFor("RAW cached post frame while held") {bitmap(a)!==baseline && bitmap(a).width==640}
+        waitFor("RAW developed frame while held") {bitmap(a)!==baseline && bitmap(a).width==640}
         val first=SystemClock.uptimeMillis()-started
         touch(slider,MotionEvent.ACTION_CANCEL,down)
         waitFor("RAW precise final") {find(root,"export_photo")!!.isEnabled}
@@ -153,4 +153,26 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         android.util.Log.i("CXOLivePreview","raw_post first_ms="+first+" final=exact")
         report("raw_post",first)
     }
+    fun testQuickRawReleaseShowsLatestSmallFrameBeforePreciseResult() {
+        val raw=File(instrumentation.targetContext.cacheDir,"raw-fixtures/P1035087.RW2")
+        assertTrue("Stage S9 fixture",raw.isFile)
+        val uri=Uri.fromFile(raw)
+        val a=ready(uri);val root=a.window.decorView
+        main {find(root,"editor_drawer_handle")!!.performClick();find(root,"module_post")!!.performClick();find(root,"post_light")!!.performClick()}
+        instrumentation.waitForIdleSync()
+        val slider=find(root,"post_brightness") as CatalogGlassSlider
+        val down=SystemClock.uptimeMillis()
+        val started=SystemClock.uptimeMillis()
+        // Down/change/up without waiting for the first worker frame, as with a tap.
+        touch(slider,MotionEvent.ACTION_DOWN,down)
+        main {slider.progress=118}
+        touch(slider,MotionEvent.ACTION_UP,down)
+        waitFor("Small latest RAW frame after quick release") {
+            bitmap(a).width==640 && !find(root,"export_photo")!!.isEnabled
+        }
+        report("raw_quick_release",SystemClock.uptimeMillis()-started)
+        waitFor("Precise RAW frame after quick release") {find(root,"export_photo")!!.isEnabled}
+        assertFinal(a,uri,PostEditingSettings(PostProcessSettings(brightness=18)))
+    }
+
 }

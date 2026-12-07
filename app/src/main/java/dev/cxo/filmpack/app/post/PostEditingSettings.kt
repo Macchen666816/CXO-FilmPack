@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import dev.cxo.filmpack.core.PostProcessSettings
-import dev.cxo.filmpack.core.PostProcessTransform
 import dev.cxo.filmpack.core.ToneCurvePreset
 
 /** Immutable settings captured together for each preview and export. */
@@ -41,13 +40,11 @@ data class PostEditingSettings(
     }
 }
 
-/** Bounded rows in display sRGB, after the film/ICC pipeline. */
+/** Output decorations only. Development runs on the input before film. */
 class PostEditingRenderer(context:Context, settings:PostEditingSettings, private val width:Int,
                           height:Int, orientation:Int=1) {
-    private val development=PostProcessTransform(settings.development)
     private val edge=EdgeDefects.prepare(context,settings.edge,width,height,orientation)
     fun apply(pixels:IntArray,top:Int,count:Int=pixels.size) {
-        development.applyArgbInPlace(pixels,count)
         if(edge!=null) {
             var offset=0
             while(offset<count) {
@@ -60,7 +57,7 @@ class PostEditingRenderer(context:Context, settings:PostEditingSettings, private
 }
 
 fun applyPostEditing(context:Context,bitmap:Bitmap,settings:PostEditingSettings,cancelled:()->Boolean):Bitmap {
-    if(settings.isIdentity)return bitmap
+    if(settings.edge.id.isEmpty() || settings.edge.intensity == 0)return bitmap
     val target=if(bitmap.isMutable)bitmap else bitmap.copy(Bitmap.Config.ARGB_8888,true).also {bitmap.recycle()}
     try {
       val renderer=PostEditingRenderer(context,settings,target.width,target.height)

@@ -19,7 +19,7 @@ Develop camera RAW files or edit JPEG, PNG and HEIC on your Android device. Proc
 
 **1.1.0 · A library and batch workflow.** Import multiple photos, keep a separate recipe for each one, copy settings and export a selection. Exposure and color adjustments now run before film rendering, preserving available RAW highlight headroom.
 
-[Release notes](docs/releases/1.1.0.md) · [K40 validation](docs/1.1.0-k40-validation.md) (Chinese) · [Website](https://chenji.art/)
+[Release notes](docs/releases/1.1.0.md) · [K40 validation](docs/1.1.0-k40-validation.md) (Chinese) · [Website](https://chenji.art/works/cxo-filmpack)
 
 ## RAW examples
 

@@ -19,7 +19,7 @@ Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
 
 **1.1.0 · 图库与批量工作流**：导入多张照片，每张保留自己的设置；选中照片后复制配方、批量保存。曝光与色彩调整在胶片之前生效，RAW 调整保留可用高光余量。
 
-[版本更新](docs/releases/1.1.0.md) · [K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/)
+[版本更新](docs/releases/1.1.0.md) · [K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/works/cxo-filmpack)
 
 ## RAW 效果展示
 

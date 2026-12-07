@@ -164,7 +164,12 @@ fun catalogWindow(context: Context, environment: CatalogGlassEnvironment, conten
     }
 
 /** Bound a dialog's editor area to its available height, including landscape. */
-fun catalogSheet(context: Context, environment: CatalogGlassEnvironment, content: View): FrameLayout =
+fun catalogSheet(
+    context: Context,
+    environment: CatalogGlassEnvironment,
+    content: View,
+    fillAvailableHeight: Boolean = false,
+): FrameLayout =
     object : FrameLayout(context) {
         init {
             clipChildren = false; clipToPadding = false; clipToOutline = false
@@ -173,7 +178,11 @@ fun catalogSheet(context: Context, environment: CatalogGlassEnvironment, content
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val desired = (510 * resources.displayMetrics.density).roundToInt()
             val available = MeasureSpec.getSize(heightMeasureSpec)
-            val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) desired else minOf(desired, available)
+            val height = when {
+                MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED -> desired
+                fillAvailableHeight -> available
+                else -> minOf(desired, available)
+            }
             super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
         }
     }

@@ -11,6 +11,8 @@ import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.Spinner
+import android.widget.ScrollView
+import android.widget.TextView
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
@@ -104,6 +106,10 @@ class SheetSafetyTest : ForegroundEditorTest() {
         if (view is ViewGroup) for (i in 0 until view.childCount) find(view.getChildAt(i), tag)?.let { return it }
         return null
     }
+    private fun descendants(view: View): Sequence<View> = sequence {
+        yield(view)
+        if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(descendants(view.getChildAt(i)))
+    }
     private fun waitFor(label: String, predicate: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + 90000
         while (SystemClock.elapsedRealtime() < end) {
@@ -190,5 +196,99 @@ class SheetSafetyTest : ForegroundEditorTest() {
         assertSafeButton(a, sheet, "export_cancel")
         ui { find(decor, "export_cancel")!!.performClick() }
         waitFor("cancel unlocked editor") { dialog(a, "exportSettingsDialog") == null && find(a.window.decorView, "export_photo")!!.isEnabled }
+    }
+
+    fun testExportHelpCannotPaintOverFixedActions() {
+        val a = prepared()
+        ui { find(a.window.decorView, "export_photo")!!.performClick() }
+        waitFor("export sheet") { dialog(a, "exportSettingsDialog")?.isShowing == true }
+        val sheet = requireNotNull(dialog(a, "exportSettingsDialog"))
+        val decor = sheet.window!!.decorView
+        val help = descendants(decor).filterIsInstance<TextView>().single { it.text.startsWith("先完成调色") }
+        val scroll = generateSequence(help.parent as? View) { it.parent as? View }
+            .filterIsInstance<ScrollView>().first()
+        val firstAction = find(decor, "export_to_gallery") ?: find(decor, "export_confirm")!!
+        SystemClock.sleep(500)
+        instrumentation.uiAutomation.takeScreenshot()?.let { bitmap ->
+            try {
+                File(context.getExternalFilesDir(null), "export-sheet-clipping.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            } finally { bitmap.recycle() }
+        }
+        fun assertClippedHelp() {
+            ui {
+                val viewport = Rect(); assertTrue(scroll.getGlobalVisibleRect(viewport))
+                val action = Rect(); assertTrue(firstAction.getGlobalVisibleRect(action))
+                val visibleHelp = Rect()
+                if (help.getGlobalVisibleRect(visibleHelp)) {
+                    assertTrue("Export explanation paints outside its scrolling viewport: help=$visibleHelp viewport=$viewport",
+                        viewport.contains(visibleHelp))
+                    assertFalse("Export explanation overlaps the fixed actions: help=$visibleHelp action=$action",
+                        Rect.intersects(visibleHelp, action))
+                }
+                assertTrue("Scroll viewport overlaps fixed actions", viewport.bottom <= action.top)
+            }
+        }
+        // Inspect both ends: clipped text must not bleed onto the footer, and all
+        // explanation text must remain reachable by scrolling rather than deletion.
+        for (format in 0..1) {
+            ui {
+                (find(decor, "export_format") as Spinner).setSelection(format)
+                scroll.scrollTo(0, 0)
+            }
+            instrumentation.waitForIdleSync()
+            assertClippedHelp()
+            ui { scroll.scrollTo(0, scroll.getChildAt(0).height) }
+            instrumentation.waitForIdleSync()
+            assertClippedHelp()
+            ui {
+                val visible = Rect(); assertTrue(help.getGlobalVisibleRect(visible))
+                assertEquals("Last explanation lines cannot be reached", help.height, visible.height())
+            }
+        }
+        assertSafeButton(a, sheet, "export_confirm")
+        assertSafeButton(a, sheet, "export_cancel")
+        ui { find(decor, "export_cancel")!!.performClick() }
+    }
+
+    fun testExportUsesAvailableHeightBeforeScrolling() {
+        val a = prepared()
+        ui { find(a.window.decorView, "export_photo")!!.performClick() }
+        waitFor("export sheet") { dialog(a, "exportSettingsDialog")?.isShowing == true }
+        val sheet = requireNotNull(dialog(a, "exportSettingsDialog"))
+        val decor = sheet.window!!.decorView
+        val help = descendants(decor).filterIsInstance<TextView>().single { it.text.startsWith("先完成调色") }
+        val scroll = generateSequence(help.parent as? View) { it.parent as? View }
+            .filterIsInstance<ScrollView>().first()
+        instrumentation.waitForIdleSync()
+        ui {
+            val cancel = find(decor, "export_cancel")!!
+            val buttonPosition = IntArray(2); cancel.getLocationOnScreen(buttonPosition)
+            val windowPosition = IntArray(2); decor.getLocationOnScreen(windowPosition)
+            val unused = windowPosition[1] + decor.height - (buttonPosition[1] + cancel.height)
+            val insets = decor.rootWindowInsets
+            val activityInsets = a.window.decorView.rootWindowInsets
+            val navigation = if (Build.VERSION.SDK_INT >= 30) {
+                maxOf(insets.getInsets(WindowInsets.Type.navigationBars()).bottom,
+                    activityInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0)
+            } else maxOf(insets.systemWindowInsetBottom, activityInsets?.systemWindowInsetBottom ?: 0)
+            val density = a.resources.displayMetrics.density
+            assertTrue("Export content leaves unused height below actions: $unused px",
+                unused <= navigation + (48 * density).toInt())
+            // The tall portrait layout fits the complete default settings. On a
+            // smaller display the same viewport must remain scrollable instead.
+            if (a.resources.configuration.screenHeightDp >= 800 &&
+                a.resources.configuration.screenWidthDp < a.resources.configuration.screenHeightDp &&
+                a.resources.configuration.fontScale <= 1.1f) {
+                val visible = Rect(); assertTrue(help.getGlobalVisibleRect(visible))
+                assertEquals("Tall portrait sheet unnecessarily hides its explanation", help.height, visible.height())
+                assertEquals("Tall portrait default settings should fit without scrolling", 0, scroll.scrollY)
+                assertTrue("Settings still overflow despite available portrait space",
+                    scroll.getChildAt(0).height <= scroll.height - scroll.paddingTop - scroll.paddingBottom)
+            }
+        }
+        assertSafeButton(a, sheet, "export_cancel")
+        ui { find(decor, "export_cancel")!!.performClick() }
     }
 }

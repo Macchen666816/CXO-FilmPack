@@ -2061,7 +2061,10 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL; clipChildren = false; clipToPadding = false
         }
         val scroll = SliderAxisScrollView(this).apply {
-            isFillViewport = false; clipChildren = false; clipToPadding = false
+            // The buttons stay outside this viewport. Clip overflowing settings
+            // here so text cannot show through their translucent glass surfaces.
+            isFillViewport = false; clipChildren = true; clipToPadding = true
+            setPadding(0, 0, 0, dp(8))
             addView(body,ViewGroup.LayoutParams(-1,-2))
         }
         panel.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
@@ -2208,7 +2211,8 @@ class MainActivity : ComponentActivity() {
         }
 
         var launched = false
-        val dialog = AlertDialog.Builder(this).setView(catalogSheet(this, environment, panel)).create()
+        val dialog = AlertDialog.Builder(this)
+            .setView(catalogSheet(this, environment, panel, fillAvailableHeight = true)).create()
         exportSettingsDialog = dialog
 
         if (!batch && Build.VERSION.SDK_INT >= 29) {

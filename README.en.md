@@ -86,7 +86,7 @@ Exports are SDR sRGB. TIFF output is 8-bit RGB; 16-bit and HDR export are not av
 - Improved interactive RAW previews while retaining full computation for the precise final frame and export.
 - Reworked the grouped adjustment panel, added a preview histogram and swipe navigation, and fixed hidden feedback, grain recipe paste, library recovery and gallery export cleanup.
 
-**Validation:** 77 distinct tests passed on a physical K40, including an in-place upgrade from 1.0.1, actual RAW import and full-size system-gallery export. The ARM64 emulator passed 61 distinct tests, plus 14 repeated / supplementary small-screen gesture-navigation checks. Core checks passed; lint reported 0 errors and 56 warnings. See the [release notes](docs/releases/1.1.0.md), [frontend audit](docs/1.1.0-frontend-audit.md) and [K40 report](docs/1.1.0-k40-validation.md) (reports in Chinese).
+**Validation:** The preceding build passed 77 K40 tests, 61 ARM64 emulator tests and 14 supplementary small-screen checks. After the export-sheet fixes, the final APK passed **17 targeted K40 tests**, **4 small-screen emulator checks**, and lint (0 errors, 56 warnings). Core checks passed in the preceding stage. See the [release notes](docs/releases/1.1.0.md) and [export-sheet report](docs/1.1.0-export-sheet-fix.md).
 
 The Apple ProRAW / DxO comparison from 1.0.1 remains in the [historical technical record](docs/1.0.1-Apple-ProRAW.md). It does not establish color equivalence for every photo and setting in 1.1.0.
 

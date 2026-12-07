@@ -1,6 +1,7 @@
 package dev.cxo.filmpack.app
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.test.InstrumentationTestCase
 import org.json.JSONObject
 import java.io.File
@@ -10,13 +11,16 @@ import java.io.File
 class RawCameraBoundaryTest : InstrumentationTestCase() {
     private val context get() = instrumentation.targetContext
 
-    private fun fixture(name: String): File = File(context.cacheDir, "raw-fixtures/$name.RW2").also {
-        assertTrue("Stage actual RAW fixture $name via ADB", it.isFile)
+    private fun staged(name:String):File = File(context.cacheDir,"raw-fixtures/$name").also {file ->
+        if(!file.isFile) {
+            file.parentFile!!.mkdirs()
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/$name")).use {input ->file.outputStream().use {input.copyTo(it)}}
+        }
+        assertTrue("Stage actual RAW fixture $name via ADB",file.length()>1_000_000)
     }
-
-    private fun sonyFixture(): File = File(context.cacheDir, "raw-fixtures/DSC01452.ARW").also {
-        assertTrue("Stage actual DSC01452.ARW fixture via ADB", it.isFile)
-    }
+    private fun fixture(name:String):File=staged("$name.RW2")
+    private fun sonyFixture():File=staged("DSC01452.ARW")
 
     fun testCameraDomainMetadataAnd16BitRowsForBothPanasonicBodies() {
         RawPhotoStore(context).use { store ->
@@ -36,6 +40,8 @@ class RawCameraBoundaryTest : InstrumentationTestCase() {
                     assertTrue(photo.dataMaximumAfterProcess > 0)
                     assertEquals(4, photo.camMul.size)
                     assertEquals(4, photo.preMul.size)
+                    assertTrue("WB-max carrier must provide explicit decode headroom",photo.cameraLinearScale>1.0)
+                    assertEquals(1.0/minOf(1.0,photo.preMul.min().toDouble()),photo.cameraLinearScale,1e-5)
                     val row = ShortArray(photo.width * 3)
                     photo.readRows(photo.height / 2, 1, row)
                     assertTrue("camera RGB16 row must retain values beyond 8-bit", row.any { (it.toInt() and 0xffff) > 255 })

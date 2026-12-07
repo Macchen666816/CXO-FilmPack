@@ -171,8 +171,8 @@ android {
 androidComponents.onVariants { variant ->
     if (variant.buildType == "stable") {
         variant.outputs.forEach { output ->
-            output.versionCode.set(33)
-            output.versionName.set("1.0.1")
+            output.versionCode.set(35)
+            output.versionName.set("1.1.0")
         }
     }
     variant.sources.assets?.addGeneratedSourceDirectory(stageProductFilmAssets) { it.assetsDirectory }

@@ -4,6 +4,10 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Matrix
+import android.os.SystemClock
+import android.util.Log
+import dev.cxo.filmpack.core.PostProcessSettings
+import dev.cxo.filmpack.core.PostProcessTransform
 import dev.cxo.filmpack.core.FixedWideGamutToSrgb
 import dev.cxo.filmpack.core.RawCameraNormalization
 import dev.cxo.filmpack.core.RawColorIntentEstimator
@@ -45,14 +49,17 @@ internal class RawRenderPipeline(context: Context) {
         context.assets.open("raw-special-providers/catalog.cxornp").use(RawNegativeProviderCatalog::read)
     }
     private val cameraBwProviders by lazy { RawCameraBwCatalog(context) }
-    // Statistics belong to the decoded photo, not the WB/grid cache. Reuse the
-    // bounded camera-domain sample throughout previews and export row batches.
+    // Statistics belong to the decoded photo and development, not the WB/grid
+    // cache. Interactive and precise samples/intents occupy different domains;
+    // final preview/export always resolve the original full-source mean.
     private var intentSourceId: String? = null
     private var intentSample: RawColorIntentEstimator.SampledImage? = null
     private var sceneRenderingIntent: Float? = null
     private val sceneIntents = HashMap<String, Float>()
     private var dngSampleId: String? = null
     private var dngSample: RawColorIntentEstimator.SampledImage? = null
+    private var interactiveSourceId: String? = null
+    private var interactiveSource: RawInteractiveSceneSample? = null
     private val outputCmm by lazy {
         FixedWideGamutToSrgb.read(context.assets.open("films/output-cmm/widegamut-to-srgb.lcmsbin").use { it.readBytes() })
     }
@@ -80,10 +87,18 @@ internal class RawRenderPipeline(context: Context) {
     fun prepareDngRows(source: RawSrgb16Photo, film: FilmChoice?, intensity: Int,
                        sensorMatrix: FloatArray, extraMatrix: FloatArray,
                        original: (ShortArray, ShortArray) -> Unit,
-                       cancelled: () -> Boolean): (ShortArray, FloatArray, Int, Int) -> Unit {
+                       cancelled: () -> Boolean,
+                       development: PostProcessSettings = PostProcessSettings(),
+                       interactive: Boolean = false): (ShortArray, FloatArray, Int, Int) -> Unit {
+        // Product endpoint: zero removes the entire film route, including its
+        // sensor/highlight policy and runtime BW. Recovered core semantics stay intact.
+        if (intensity == 0 && film != null) return prepareDngRows(source, null, 100,
+            sensorMatrix, extraMatrix, original, cancelled, development, interactive)
         require(source.colorDomain == "prophoto_linear_q15")
         require(intensity in 0..200)
         checkCancelled(cancelled)
+        val prepareStarted = SystemClock.elapsedRealtime()
+        val adjustment = PostProcessTransform.cached(development)
         val provider = film?.let { providerFor(it)
             ?: throw java.io.IOException("该胶片尚未支持 ProRAW：${it.name}") }
         val temperature = source.metadata.getDouble("dngTemperature").toFloat()
@@ -99,10 +114,25 @@ internal class RawRenderPipeline(context: Context) {
         val runtimeBw = provider?.runtimeBw ?: false
         val needsColor = provider?.requiresAdditionalColorStage == true && intensity > 0
         val intents = if (film != null && (!runtimeBw || needsColor)) {
-            val id = source.metadata.getString("decodeId")
+            val decodeId = source.metadata.getString("decodeId")
+            val id = "$decodeId:$interactive:$development"
             if (dngSampleId != id) { dngSampleId = id; dngSample = null }
-            val sample = dngSample ?: RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height,
-                { y, target -> source.readRows(y, 1, target) }, cancelled).also { dngSample = it }
+            val sample = dngSample ?: run {
+                val sampleStarted = SystemClock.elapsedRealtime()
+                val sampled = if (interactive) interactiveSourceFor(decodeId, source.width, source.height,
+                    { y, row -> source.readRows(y, 1, row) }, cancelled).develop({ input, output ->
+                    input.copyInto(output)
+                    adjustment.applyLinearQ15InPlace(output)
+                }, cancelled) else RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height,
+                    { y, target ->
+                        source.readRows(y, 1, target)
+                        adjustment.applyLinearQ15InPlace(target)
+                    }, cancelled)
+                sampled.also {
+                    dngSample = it
+                    Log.i("CXOPerf", "RAW_SCENE_SAMPLE domain=ProRAW interactive=$interactive source=${source.width}x${source.height} elapsedMs=${SystemClock.elapsedRealtime() - sampleStarted}")
+                }
+            }
             RawColorIntentEstimator.estimateIntentsSampledQ15(sample.pixels, sensorMatrix, -.84f,
                 if (needsColor) provider.scaleFilterMatrix(intensity) else null,
                 estimateRenderingIntent = !runtimeBw, isCancelled = cancelled)
@@ -111,13 +141,16 @@ internal class RawRenderPipeline(context: Context) {
             if (!runtimeBw) intents?.rendering?.let(RawColorIntentEstimator::throughNativePercent) ?: 0f else 0f) else null
         val renderer = bake?.renderer(if (needsColor) provider.colorStage(
             RawColorIntentEstimator.throughNativePercent(requireNotNull(intents?.scalesAndFilter)), intensity) else null)
+        Log.i("CXOPerf", "RAW_PREPARE domain=ProRAW interactive=$interactive film=${film?.token ?: "Original"} elapsedMs=${SystemClock.elapsedRealtime() - prepareStarted}")
         val scratch = ThreadLocal<Array<ShortArray>>()
         return { input, output, _, _ ->
             checkCancelled(cancelled)
             val buffers = scratch.get()?.takeIf { it[0].size == input.size }
                 ?: arrayOf(ShortArray(input.size), ShortArray(input.size)).also(scratch::set)
-            if (sensor == null) original(input, buffers[1]) else {
-                sensor.renderQ15(input, buffers[0])
+            input.copyInto(buffers[0])
+            adjustment.applyLinearQ15InPlace(buffers[0])
+            if (sensor == null) original(buffers[0], buffers[1]) else {
+                sensor.renderQ15(buffers[0], buffers[0])
                 if (rgb != null) rgb.renderQ15(buffers[0], buffers[1], intensity)
                 else requireNotNull(renderer).renderQ15(buffers[0], buffers[1], intensity)
             }
@@ -129,9 +162,11 @@ internal class RawRenderPipeline(context: Context) {
     fun renderPreview(source: RawCameraLinear16Photo, film: FilmChoice?, maxEdge: Int,
                       maxPixels: Long, cancelled: () -> Boolean, intensity: Int = 100,
                       targetDisplaySize: Pair<Int, Int>? = null,
+                      development: PostProcessSettings = PostProcessSettings(),
+                      interactive: Boolean = false,
                       beforeOutputCmm: ((FloatArray, Int, Int) -> Unit)? = null): Bitmap {
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
-        require(supports(source, film)) { "当前 RAW 机身或胶片尚未进入受控核心路径" }
+        require(supports(source, if (intensity == 0) null else film)) { "当前 RAW 机身或胶片尚未进入受控核心路径" }
         val scale = minOf(1.0, maxEdge.toDouble() / max(source.width, source.height),
             sqrt(maxPixels.toDouble() / (source.width.toLong() * source.height)))
         val target = targetDisplaySize?.let { (width, height) ->
@@ -142,7 +177,9 @@ internal class RawRenderPipeline(context: Context) {
         val outHeight = target?.second ?: max(1, (source.height * scale).toInt())
         require(outWidth <= source.width && outHeight <= source.height)
         checkCancelled(cancelled)
-        val transform = transform(source, film, intensity, cancelled)
+        val prepareStarted = SystemClock.elapsedRealtime()
+        val transform = transform(source, film, intensity, cancelled, development, interactive)
+        val frameStarted = SystemClock.elapsedRealtime()
         val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
         val sourceRow = ShortArray(source.width * 3)
         val sampled = ShortArray(outWidth * 3)
@@ -179,7 +216,9 @@ internal class RawRenderPipeline(context: Context) {
                 }
                 bitmap.setPixels(argb, 0, outWidth, 0, dy, outWidth, 1)
             }
-            return applyOrientation(bitmap, source.orientation)
+            val result = applyOrientation(bitmap, source.orientation)
+            Log.i("CXOPerf", "RAW_PREVIEW domain=camera interactive=$interactive film=${film?.token ?: "Original"} output=${result.width}x${result.height} prepareMs=${frameStarted - prepareStarted} frameMs=${SystemClock.elapsedRealtime() - frameStarted}")
+            return result
         } catch (failure: Throwable) {
             bitmap.recycle(); throw failure
         }
@@ -205,18 +244,18 @@ internal class RawRenderPipeline(context: Context) {
 
     fun renderRows(source: RawCameraLinear16Photo, film: FilmChoice?, input: ShortArray,
                    normalized: ShortArray, working: ShortArray, encoded: ShortArray,
-                   intensity: Int = 100, cancelled: () -> Boolean) {
-        prepareRows(source, film, intensity, cancelled)(input, normalized, working, encoded)
+                   intensity: Int = 100, development: PostProcessSettings = PostProcessSettings(), cancelled: () -> Boolean) {
+        prepareRows(source, film, intensity, development, cancelled)(input, normalized, working, encoded)
     }
 
     /** Prepare once per export, then reuse immutable parameters across its row batches.
      * Scene intent is resolved on the owner thread before the returned plan is used. */
     fun prepareRows(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int = 100,
-                    cancelled: () -> Boolean): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
+                    development: PostProcessSettings = PostProcessSettings(), cancelled: () -> Boolean): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
-        require(supports(source, film)) { "当前 RAW 机身或胶片尚未进入受控核心路径" }
+        require(supports(source, if (intensity == 0) null else film)) { "当前 RAW 机身或胶片尚未进入受控核心路径" }
         checkCancelled(cancelled)
-        val apply = transform(source, film, intensity, cancelled)
+        val apply = transform(source, film, intensity, cancelled, development)
         return { input, normalized, working, encoded ->
             checkCancelled(cancelled)
             apply(input, normalized, working, encoded)
@@ -224,18 +263,19 @@ internal class RawRenderPipeline(context: Context) {
         }
     }
 
-    /** Same scene statistic for preview and export. No captured photo constants. */
+    /** Precise previews share export statistics. Interactive callers explicitly
+     * opt into a separate approximate sample; no captured photo constants. */
     @Synchronized
-    internal fun colorIntent(source: RawCameraLinear16Photo, film: FilmChoice, intensity: Int = 100, cancelled: () -> Boolean): Float {
+    internal fun colorIntent(source: RawCameraLinear16Photo, film: FilmChoice, intensity: Int = 100, development: PostProcessSettings = PostProcessSettings(), interactive: Boolean = false, cancelled: () -> Boolean): Float {
         checkCancelled(cancelled)
         val camera = requireNotNull(cameraProfiles.forModel(source.model, source.make))
         val provider = requireNotNull(providerFor(film))
         require(intensity in 0..200)
         if (!provider.requiresAdditionalColorStage || intensity == 0) return 0f
         val key = "${film.id}:${minOf(intensity, 100)}"
-        selectIntentSource(source)
+        selectIntentSource(source, development, interactive)
         sceneIntents[key]?.let { return it }
-        val sampled = sampleFor(source, cancelled)
+        val sampled = sampleFor(source, cancelled, development, interactive)
         val temperature = camera.whiteBalance.estimate(source.camMul).temperatureKelvin
         val intents = RawColorIntentEstimator.estimateIntentsSampledQ15(
             sampled.pixels, camera.fidelity.sensorToWorking(temperature), camera.exposureBiasEv - .84f,
@@ -249,23 +289,24 @@ internal class RawRenderPipeline(context: Context) {
 
     /** Scene statistic before the rendering consumer's BW/Original gate. */
     @Synchronized
-    internal fun renderingIntent(source: RawCameraLinear16Photo, cancelled: () -> Boolean): Float {
+    internal fun renderingIntent(source: RawCameraLinear16Photo, development: PostProcessSettings = PostProcessSettings(), interactive: Boolean = false, cancelled: () -> Boolean): Float {
         checkCancelled(cancelled)
-        selectIntentSource(source)
+        selectIntentSource(source, development, interactive)
         sceneRenderingIntent?.let { return it }
         val camera = requireNotNull(cameraProfiles.forModel(source.model, source.make))
         val temperature = camera.whiteBalance.estimate(source.camMul).temperatureKelvin
         val intents = RawColorIntentEstimator.estimateIntentsSampledQ15(
-            sampleFor(source, cancelled).pixels, camera.fidelity.sensorToWorking(temperature),
+            sampleFor(source, cancelled, development, interactive).pixels, camera.fidelity.sensorToWorking(temperature),
             camera.exposureBiasEv - .84f, isCancelled = cancelled,
         )
         return RawColorIntentEstimator.throughNativePercent(requireNotNull(intents.rendering))
             .also { sceneRenderingIntent = it }
     }
 
-    private fun selectIntentSource(source: RawCameraLinear16Photo) {
-        if (intentSourceId != source.decodeId) {
-            intentSourceId = source.decodeId
+    private fun selectIntentSource(source: RawCameraLinear16Photo, development: PostProcessSettings, interactive: Boolean) {
+        val id = "${source.decodeId}:$interactive:$development"
+        if (intentSourceId != id) {
+            intentSourceId = id
             intentSample = null
             sceneRenderingIntent = null
             sceneIntents.clear()
@@ -273,21 +314,45 @@ internal class RawRenderPipeline(context: Context) {
     }
 
     @Synchronized
-    private fun sampleFor(source: RawCameraLinear16Photo, cancelled: () -> Boolean): RawColorIntentEstimator.SampledImage {
+    private fun sampleFor(source: RawCameraLinear16Photo, cancelled: () -> Boolean, development: PostProcessSettings, interactive: Boolean): RawColorIntentEstimator.SampledImage {
         checkCancelled(cancelled)
-        selectIntentSource(source)
+        selectIntentSource(source, development, interactive)
         return intentSample ?: run {
+            val sampleStarted = SystemClock.elapsedRealtime()
             val rawRow = ShortArray(source.width * 3)
-            RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height, { y, normalized ->
+            val adjustment = PostProcessTransform.cached(development)
+            val scale = RawCameraNormalization.scale(source.maximumAfterProcess, source.rawBps) * source.cameraLinearScale
+            val sampled = if (interactive) interactiveSourceFor(source.decodeId, source.width, source.height,
+                { y, row -> source.readRows(y, 1, row) }, cancelled).develop({ input, output ->
+                adjustment.applyScaledLinearRgb16ToQ15(input, output, scale)
+            }, cancelled) else RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height, { y, normalized ->
                 source.readRows(y, 1, rawRow)
-                RawCameraNormalization.render(rawRow, normalized, source.maximumAfterProcess, source.rawBps)
-            }, cancelled).also { intentSample = it }
+                adjustment.applyScaledLinearRgb16ToQ15(rawRow, normalized, scale)
+            }, cancelled)
+            sampled.also {
+                intentSample = it
+                Log.i("CXOPerf", "RAW_SCENE_SAMPLE domain=camera interactive=$interactive source=${source.width}x${source.height} elapsedMs=${SystemClock.elapsedRealtime() - sampleStarted}")
+            }
         }
     }
 
-    private fun transform(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int, cancelled: () -> Boolean): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
+    @Synchronized
+    private fun interactiveSourceFor(decodeId: String, width: Int, height: Int,
+                                     readRow: (Int, ShortArray) -> Unit,
+                                     cancelled: () -> Boolean): RawInteractiveSceneSample {
+        checkCancelled(cancelled)
+        if (interactiveSourceId == decodeId) return requireNotNull(interactiveSource)
+        val sampled = RawInteractiveSceneSample.capture(width, height, readRow, cancelled)
+        interactiveSourceId = decodeId
+        interactiveSource = sampled
+        return sampled
+    }
+
+    private fun transform(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int, cancelled: () -> Boolean, development: PostProcessSettings, interactive: Boolean = false): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
+        if (intensity == 0 && film != null) return transform(source, null, 100, cancelled, development, interactive)
         val camera = requireNotNull(cameraProfiles.forModel(source.model, source.make))
         val temperature = camera.whiteBalance.estimate(source.camMul).temperatureKelvin
+        val adjustment = PostProcessTransform.cached(development)
         val matrix = camera.fidelity.sensorToWorking(temperature)
         val rgbContext = film?.takeIf { it.id in RGB_IDS }?.let { rgbContextFor(camera, temperature, it) }
         val bake = film?.takeIf { rgbContext == null }?.let { bakeFor(camera, temperature, it) }
@@ -297,18 +362,19 @@ internal class RawRenderPipeline(context: Context) {
             exposureEv = camera.exposureBiasEv,
             // Original does not consume rendering intent; BW disables it at
             // the rendering consumer even when the estimator has a result.
-            highlightControl = if (film != null && !runtimeBw) renderingIntent(source, cancelled) else 0f,
+            highlightControl = if (film != null && !runtimeBw) renderingIntent(source, development, interactive, cancelled) else 0f,
         )
         val rgbRenderer = rgbContext?.let { rgbRendererFor(it) }
         val renderer = bake?.let { prepared ->
             val selected = requireNotNull(film)
             val stage = providerFor(selected)?.let { provider ->
-                if (provider.requiresAdditionalColorStage && intensity > 0) provider.colorStage(colorIntent(source, selected, intensity, cancelled), intensity) else null
+                if (provider.requiresAdditionalColorStage && intensity > 0) provider.colorStage(colorIntent(source, selected, intensity, development, interactive, cancelled), intensity) else null
             }
             prepared.renderer(stage)
         }
         return { input, normalized, working, encoded ->
-            RawCameraNormalization.render(input, normalized, source.maximumAfterProcess, source.rawBps)
+            adjustment.applyScaledLinearRgb16ToQ15(input, normalized,
+                RawCameraNormalization.scale(source.maximumAfterProcess, source.rawBps) * source.cameraLinearScale)
             sensor.renderQ15(normalized, working)
             when {
                 rgbRenderer != null -> rgbRenderer.renderQ15(working, encoded, intensity)

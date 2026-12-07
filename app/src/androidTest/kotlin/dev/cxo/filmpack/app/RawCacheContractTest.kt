@@ -11,7 +11,14 @@ import java.util.concurrent.CancellationException
 @Suppress("DEPRECATION")
 class RawCacheContractTest : InstrumentationTestCase() {
     private val context get() = instrumentation.targetContext
-    private fun fixture(name: String) = File(context.cacheDir, "raw-fixtures/$name").also { assertTrue(it.isFile) }
+    private fun fixture(name: String) = File(context.cacheDir, "raw-fixtures/$name").also { file ->
+        if (!file.isFile) {
+            file.parentFile!!.mkdirs()
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/$name")).use { input -> file.outputStream().use { input.copyTo(it) } }
+        }
+        assertTrue("Stage actual RAW fixture $name", file.length() > 0)
+    }
 
     fun testCameraCacheReopensAfterHandleCloseButHonorsCancellationAndDomain() {
         val uri = Uri.fromFile(fixture("P1035087.RW2"))

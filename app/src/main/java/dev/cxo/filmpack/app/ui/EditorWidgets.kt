@@ -60,6 +60,44 @@ class EditorIcon(private val kind: String, private val color: Int) : Drawable() 
             "film" -> { canvas.drawRoundRect(3f,4f,21f,20f,2f,2f,paint);canvas.drawLine(7f,4f,7f,20f,paint);canvas.drawLine(17f,4f,17f,20f,paint)
                 for(y in 7..17 step 5) {canvas.drawLine(3f,y.toFloat(),7f,y.toFloat(),paint);canvas.drawLine(17f,y.toFloat(),21f,y.toFloat(),paint)} }
             "reset" -> {canvas.drawArc(5f,5f,20f,20f,-100f,285f,false,paint);canvas.drawPath(Path().apply {moveTo(3f,5f);lineTo(10f,5f);lineTo(10f,11f)},paint)}
+            "back" -> {canvas.drawPath(Path().apply {moveTo(15f,5f);lineTo(8f,12f);lineTo(15f,19f)},paint)}
+            "grid" -> {canvas.drawRoundRect(3.5f,3.5f,10.5f,10.5f,1.8f,1.8f,paint);canvas.drawRoundRect(13.5f,3.5f,20.5f,10.5f,1.8f,1.8f,paint)
+                canvas.drawRoundRect(3.5f,13.5f,10.5f,20.5f,1.8f,1.8f,paint);canvas.drawRoundRect(13.5f,13.5f,20.5f,20.5f,1.8f,1.8f,paint)}
+            "plus" -> {canvas.drawLine(12f,5f,12f,19f,paint);canvas.drawLine(5f,12f,19f,12f,paint)}
+            "copy" -> {canvas.drawRoundRect(8f,8f,19f,19f,2.2f,2.2f,paint)
+                canvas.drawPath(Path().apply {moveTo(15f,8f);lineTo(15f,5.5f);lineTo(5.5f,5.5f);lineTo(5.5f,15f);lineTo(8f,15f)},paint)}
+            "paste" -> {canvas.drawRoundRect(5f,6f,19f,20f,2.2f,2.2f,paint)
+                canvas.drawRoundRect(9f,3.5f,15f,7f,1.2f,1.2f,paint)}
+            "more" -> {paint.style=Paint.Style.FILL;canvas.drawCircle(6f,12f,1.5f,paint);canvas.drawCircle(12f,12f,1.5f,paint);canvas.drawCircle(18f,12f,1.5f,paint);paint.style=Paint.Style.STROKE}
+            "trash" -> {canvas.drawLine(4f,7f,20f,7f,paint);canvas.drawLine(9f,4f,15f,4f,paint)
+                canvas.drawPath(Path().apply {moveTo(6.5f,7f);lineTo(7.5f,20f);lineTo(16.5f,20f);lineTo(17.5f,7f)},paint)}
+            "light" -> {
+                canvas.drawCircle(12f, 12f, 4.2f, paint)
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4.0
+                    val sx = (12.0 + 6.8 * kotlin.math.cos(a)).toFloat()
+                    val sy = (12.0 + 6.8 * kotlin.math.sin(a)).toFloat()
+                    val ex = (12.0 + 9.2 * kotlin.math.cos(a)).toFloat()
+                    val ey = (12.0 + 9.2 * kotlin.math.sin(a)).toFloat()
+                    canvas.drawLine(sx, sy, ex, ey, paint)
+                }
+            }
+            "color" -> {
+                canvas.drawRoundRect(9.5f, 3.5f, 14.5f, 14.5f, 2.5f, 2.5f, paint)
+                canvas.drawCircle(12f, 17f, 3.5f, paint)
+                canvas.drawLine(12f, 9f, 12f, 15.5f, paint)
+            }
+            "curve" -> {
+                canvas.drawRoundRect(4f, 4f, 20f, 20f, 2.5f, 2.5f, paint)
+                canvas.drawPath(Path().apply {
+                    moveTo(5.5f, 18.5f)
+                    cubicTo(9.5f, 18.5f, 14.5f, 5.5f, 18.5f, 5.5f)
+                }, paint)
+            }
+            "edge" -> {
+                canvas.drawRoundRect(4f, 4f, 20f, 20f, 2.5f, 2.5f, paint)
+                canvas.drawCircle(12f, 12f, 4.5f, paint)
+            }
         }
         canvas.restore()
     }

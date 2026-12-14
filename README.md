@@ -4,16 +4,17 @@
 
 ### 从 RAW 开始，把照片留在胶片里。
 
-Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
+RAW 显影 · 胶片色彩 · 颗粒 · 后处理
 
-[![Release](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?color=b89965&label=版本)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
-![Android](https://img.shields.io/badge/Android-8.0%2B-729678)
-![Kotlin](https://img.shields.io/badge/Kotlin-NDK-967db4)
+[![Android](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?label=Android&color=729678)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
+[![iOS / iPadOS](https://img.shields.io/github/v/release/alfred8huang/CXO-FilmPack-IOS?label=iOS%20%2F%20iPadOS&color=b89965)](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)
 [![License](https://img.shields.io/badge/许可-禁止商用-a57762)](LICENSE)
 
-**[下载 1.1.0](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0)** · [English](README.en.md) · [更新记录](docs/releases/1.1.0.md) · [反馈问题](https://github.com/Macchen666816/CXO-FilmPack/issues)
+**[Android · APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)**　·　**[iPhone & iPad · IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)**　·　[作品主页](https://chenji.art/works/cxo-filmpack)　·　[English](README.en.md)
 
 </div>
+
+本仓库维护 Android 版。iPhone 和 iPad 版由 [@alfred8huang](https://github.com/alfred8huang/CXO-FilmPack-IOS) 独立维护。以下示例、版本记录与构建说明适用于 Android。
 
 在 Android 上给照片加入胶片色彩与颗粒。从相机 RAW 开始显影，也可以直接编辑 JPEG、PNG 和 HEIC。照片在设备上处理，无需上传。
 
@@ -56,6 +57,15 @@ Android 胶片照片编辑器 · RAW 显影 · 颗粒 · 后处理
 照片在设备上处理，不需要上传到服务器。
 
 ## 安装
+
+| 平台 | 维护者 | 源码 | 最新版本 |
+| --- | --- | --- | --- |
+| Android 8.0+ | [Macchen666816](https://github.com/Macchen666816) | [Android](https://github.com/Macchen666816/CXO-FilmPack) | [APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest) |
+| iOS / iPadOS | [alfred8huang](https://github.com/alfred8huang) | [iOS Fork](https://github.com/alfred8huang/CXO-FilmPack-IOS) | [IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest) |
+
+iPhone 与 iPad 用户请按 [iOS 项目说明](https://github.com/alfred8huang/CXO-FilmPack-IOS#readme) 签名安装 IPA。两端独立发布，功能与系统要求以各自版本为准。
+
+### Android · [GitHub Issues](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
 在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) 下载 **CXO-FilmPack-1.1.0.apk**，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
 

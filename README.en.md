@@ -4,16 +4,17 @@
 
 ### Start with RAW. Finish with film.
 
-An Android photo editor for RAW development, film color, grain and finishing.
+RAW development · Film color · Grain · Finishing
 
-[![Release](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?color=b89965)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
-![Android](https://img.shields.io/badge/Android-8.0%2B-729678)
-![Kotlin](https://img.shields.io/badge/Kotlin-NDK-967db4)
+[![Android](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?label=Android&color=729678)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
+[![iOS / iPadOS](https://img.shields.io/github/v/release/alfred8huang/CXO-FilmPack-IOS?label=iOS%20%2F%20iPadOS&color=b89965)](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)
 [![License](https://img.shields.io/badge/License-Non--commercial-a57762)](LICENSE)
 
-**[Download 1.1.0](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0)** · [简体中文](README.md) · [Release notes](docs/releases/1.1.0.md) · [Report an issue](https://github.com/Macchen666816/CXO-FilmPack/issues)
+**[Android · APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)**　·　**[iPhone & iPad · IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)**　·　[Website](https://chenji.art/works/cxo-filmpack)　·　[简体中文](README.md)
 
 </div>
+
+This repository covers Android, including the examples, release notes and build instructions below. [@alfred8huang](https://github.com/alfred8huang/CXO-FilmPack-IOS) independently maintains the iPhone and iPad edition.
 
 Develop camera RAW files or edit JPEG, PNG and HEIC on your Android device. Processing stays on your device; photos do not need to be uploaded.
 
@@ -56,6 +57,15 @@ These are preserved **1.0.1** examples from CXO's actual RAW pipeline. Each grou
 Photos are processed on the device and do not need to be uploaded to a server.
 
 ## Install
+
+| Platform | Maintainer | Source | Latest release |
+| --- | --- | --- | --- |
+| Android 8.0+ | [Macchen666816](https://github.com/Macchen666816) | [Android](https://github.com/Macchen666816/CXO-FilmPack) | [APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest) |
+| iOS / iPadOS | [alfred8huang](https://github.com/alfred8huang) | [iOS Fork](https://github.com/alfred8huang/CXO-FilmPack-IOS) | [IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest) |
+
+For iPhone and iPad, follow the [iOS project instructions](https://github.com/alfred8huang/CXO-FilmPack-IOS#readme) to sign and install the IPA. Features and system requirements vary by release.
+
+### Android · [GitHub Issues](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
 Download **CXO-FilmPack-1.1.0.apk** from the [1.1.0 Release](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) and allow installation from your chosen source. Users of the signed stable build can update in place and keep their app data.
 

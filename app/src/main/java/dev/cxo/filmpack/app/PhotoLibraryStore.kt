@@ -33,6 +33,7 @@ data class PhotoRecipe(
         val parts = mutableListOf<String>()
         val name = filmName?.takeIf { it.isNotBlank() } ?: filmToken.ifBlank { "默认胶片" }
         parts += "$name · $intensity%"
+        post.lens?.let { parts += "虚化 ƒ/${it.aperture}" }
         if (grain.enabled) parts += "颗粒 ${grain.intensity}"
         if (!post.development.isIdentity) parts += "调色"
         if (post.edge.id.isNotEmpty() && post.edge.intensity > 0) parts += "边框"
@@ -363,6 +364,10 @@ internal class PhotoLibraryStore(
             put("seed", g.seed)
         })
         put("post", JSONObject().apply {
+            recipe.post.lens?.let { lens ->
+                put("lens", JSONObject().put("profile",lens.profile).put("f",lens.aperture.toDouble())
+                    .put("x",lens.x.toDouble()).put("y",lens.y.toDouble()))
+            }
             val d = recipe.post.development
             put("ev", d.exposureEv.toDouble())
             put("brightness", d.brightness)
@@ -402,6 +407,10 @@ internal class PhotoLibraryStore(
         val post = if (pObj != null) {
             fun v(k: String) = pObj.optInt(k, 0).coerceIn(-100, 100)
             PostEditingSettings(
+                lens = pObj.optJSONObject("lens")?.let {
+                    runCatching { LensRecipe(it.getString("profile"),it.getDouble("f").toFloat(),
+                        it.getDouble("x").toFloat(),it.getDouble("y").toFloat()) }.getOrNull()
+                },
                 development = PostProcessSettings(
                     exposureEv = pObj.optDouble("ev", 0.0).toFloat().takeIf { it.isFinite() }?.coerceIn(-3f, 3f) ?: 0f,
                     brightness = v("brightness"),

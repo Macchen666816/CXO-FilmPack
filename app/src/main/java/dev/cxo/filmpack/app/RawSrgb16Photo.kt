@@ -29,8 +29,12 @@ internal object NativeRawBridge {
 
     external fun decode(inputPath: String, outputPath: String, cancellation: RawCancellationProbe): String
 
-    /** Raw camera-linear RGB16 boundary for the independent DxO RAW color pipeline. */
-    external fun decodeCamera(inputPath: String, outputPath: String, cancellation: RawCancellationProbe): String
+    /** Camera-linear RGB16. Optional timings contain open/unpack/develop/cache in µs,
+     * then the OpenMP thread limit and NEON flag. originalCopy is a test oracle. */
+    external fun decodeCamera(
+        inputPath: String, outputPath: String, cancellation: RawCancellationProbe,
+        threads: Int = 3, timings: LongArray? = null, originalCopy: Boolean = false,
+    ): String
 
     /** Apple three-channel Linear DNG, developed with its embedded profile; null for other RAWs. */
     external fun decodeAppleProRaw(inputPath: String, outputPath: String, cancellation: RawCancellationProbe): String?
@@ -59,6 +63,7 @@ internal class RawSrgb16Photo private constructor(
 
     private val rowBytes = width.toLong() * 6L
     private val file = RandomAccessFile(rgbFile, "r")
+    internal fun duplicateForStatistics() = android.os.ParcelFileDescriptor.dup(file.fd)
     private val bytes = ByteArray(width * 6)
     private val shorts = ShortArray(width * 3)
     private var closed = false
@@ -195,6 +200,7 @@ internal class RawCameraLinear16Photo private constructor(
     val displayHeight: Int get() = if (orientation >= 5) width else height
     private val rowBytes = width.toLong() * 6L
     private val file = RandomAccessFile(rgbFile, "r")
+    internal fun duplicateForStatistics() = android.os.ParcelFileDescriptor.dup(file.fd)
     private val bytes = ByteArray(width * 6)
     private var closed = false
 
@@ -365,7 +371,10 @@ internal class RawPhotoStore(context: Context) : Closeable {
         try {
             if (!alreadyStaged && !stageRawSource(uri, probe)) return null
             val staged = SystemClock.elapsedRealtime()
-            val output = NativeRawBridge.decodeCamera(inputFile.absolutePath, rgbFile.absolutePath, probe)
+            val timings = LongArray(6)
+            val output = NativeRawBridge.decodeCamera(inputFile.absolutePath, rgbFile.absolutePath, probe, timings = timings)
+            Log.i("CXOPerf", "RAW-native openUs=${timings[0]} unpackUs=${timings[1]} developUs=${timings[2]} " +
+                "cacheUs=${timings[3]} threadLimit=${timings[4]} neon=${timings[5]}")
             probe.isCancelled().let { if (it) throw CancellationException("RAW 解码已取消") }
             val metadata = JSONObject(output).put("decodeId", UUID.randomUUID().toString())
             val photo = RawCameraLinear16Photo.open(rgbFile, metadata)

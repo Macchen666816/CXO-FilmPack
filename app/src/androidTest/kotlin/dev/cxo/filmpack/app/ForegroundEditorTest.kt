@@ -16,7 +16,7 @@ abstract class ForegroundEditorTest : ActivityInstrumentationTestCase2<MainActiv
         try {
             instrumentation.setInTouchMode(false)
             ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
-                "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n dev.cxo.filmpack.app/.MainActivity"
+                "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${instrumentation.targetContext.packageName}/${MainActivity::class.java.name}"
             )).use {it.readBytes()}
             val a=monitor.waitForActivityWithTimeout(30_000) as? MainActivity ?: error("Editor did not launch")
             instrumentation.runOnMainSync {a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)}

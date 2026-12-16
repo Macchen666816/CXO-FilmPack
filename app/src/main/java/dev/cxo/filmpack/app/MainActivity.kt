@@ -56,10 +56,11 @@ class MainActivity : ComponentActivity() {
     private val previewGeneration = AtomicInteger()
     private val previewBarrier = AtomicInteger()
     private val previewBaseCache = PreviewBaseCache() // worker-owned
-    private data class PreviewKey(val image: Int, val film: String, val intensity: Int, val grain: GrainSettings, val development: PostProcessSettings)
+    private data class PreviewKey(val image: Int, val film: String, val intensity: Int, val grain: GrainSettings, val development: PostProcessSettings, val lens: LensRecipe?)
     private data class PreviewRequest(val generation: Int, val barrier: Int, val key: PreviewKey,
         val source: Bitmap, val film: FilmChoice, val uri: Uri?, val metadata: PhotoGrainPreview?,
-        val post: PostEditingSettings, val interactive: Boolean, val preciseAfter: Boolean = false)
+        val post: PostEditingSettings, val interactive: Boolean, val preciseAfter: Boolean = false,
+        val queuedAt: Long = SystemClock.elapsedRealtime())
     private var pendingPreview: PreviewRequest? = null
     private var previewTaskRunning = false
     private var previewInteraction = false
@@ -185,6 +186,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var editorFilmstripScroll: HorizontalScrollView
     private lateinit var editorFilmstripRow: LinearLayout
 
+    private var depthDialog: android.app.Dialog? = null
+    private var depthButton: View? = null
     private lateinit var photo: ZoomablePreviewImageView
     private lateinit var placeholder: TextView
     private lateinit var importButton: CatalogGlassButton
@@ -562,6 +565,38 @@ class MainActivity : ComponentActivity() {
             onSwipePhoto = { delta -> switchAdjacentPhoto(delta) }
         }
         preview.addView(photo,FrameLayout.LayoutParams(-1,-1))
+        if (DepthLab.enabled) {
+            depthButton = label("虚化", 15f, EditorPalette.accent).apply {
+                tag = "depth_lab"
+                gravity = Gravity.CENTER
+                contentDescription = "深度虚化实验"
+                isEnabled = false
+                background = EditorPalette.rounded(0xDD1B1410.toInt(), dp(22).toFloat(), 0x66D9B780)
+                setOnClickListener {
+                    val base = original ?: return@setOnClickListener
+                    val effect = rendered ?: base
+                    if (depthDialog?.isShowing != true && (precisePreviewReady || postSettings.lens != null)) {
+                        val film = selectedFilm ?: return@setOnClickListener
+                        val engine = processor ?: return@setOnClickListener
+                        val uri = sourceUri ?: return@setOnClickListener
+                        val settings = grainSettings
+                        val metadata = grainPreview
+                        val identifiers = grainIdentifiers
+                        val input = LensInput(worker, engine, uri, film, intensity, postSettings) {
+                            if (!settings.enabled) null else requireNotNull(grainStore).prepare(
+                                engine.grainRequest(requireNotNull(metadata), film, settings.resolve(film, identifiers),
+                                    settings.format, settings.manualSize, settings.intensity, settings.seed))
+                        }
+                        depthDialog = DepthLab.show(this@MainActivity, base, effect, input)?.apply {
+                            setOnDismissListener { if (depthDialog === this) depthDialog = null }
+                        }
+                    }
+                }
+            }
+            preview.addView(depthButton, FrameLayout.LayoutParams(dp(78), dp(44), Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(8), dp(10), 0)
+            })
+        }
         val hist = HistogramOverlayView(this).apply {
             tag = "editor_histogram"
             visibility = View.GONE
@@ -732,7 +767,7 @@ class MainActivity : ComponentActivity() {
                 },
             ) { next, tracking ->
                 if(!exporting && !choosingDestination && !importingPack) {
-                    postSettings=next
+                    postSettings=next.copy(lens=postSettings.lens)
                     if(!tracking) {
                         next.save(preferences)
                         persistActiveRecipe(true)
@@ -922,7 +957,7 @@ class MainActivity : ComponentActivity() {
         postDialog?.dismiss()
         val environment=CatalogGlassEnvironment().apply {bitmap=glassEnvironment.bitmap}
         val dialog=createPostSettingsDialog(this,postSettings,section,environment) { next ->
-            postSettings=next;next.save(preferences);persistActiveRecipe(true);updateControls()
+            postSettings=next.copy(lens=postSettings.lens);next.save(preferences);persistActiveRecipe(true);updateControls()
             if(original!=null)renderPreview()
         }
         postDialog=dialog
@@ -1080,6 +1115,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig:Configuration) {
         super.onConfigurationChanged(newConfig)
+        depthDialog?.dismiss()
         val message=status.text
         postDialog?.dismiss();filmInfoDialog?.dismiss();filmDialog?.dismiss();grainDialog?.dismiss()
         batchResultDialog?.dismiss();importSourceDialog?.dismiss();recipeMenuDialog?.dismiss();copyMaskDialog?.dismiss()
@@ -1109,13 +1145,14 @@ class MainActivity : ComponentActivity() {
         val entry = if (existing != null) {
             existing
         } else {
-            val created = libraryStore.createEntry(uri, currentRecipe())
+            val created = libraryStore.createEntry(uri, currentRecipe().copy(post=postSettings.copy(lens=null)))
             libraryPhotos.add(0, created)
             saveLibrary()
             refreshLibraryUi()
             created
         }
         activePhotoId = entry.id
+        applyRecipeToEditorState(entry.recipe)
         inEditor = true
         updateScreenVisibility()
         refreshEditorHeaderAndFilmstrip()
@@ -1143,6 +1180,12 @@ class MainActivity : ComponentActivity() {
         postSettings = recipe.post
         postPanel?.refresh()
         updateControls()
+    }
+
+    internal fun commitLens(value: LensRecipe?) {
+        postSettings = postSettings.copy(lens=value)
+        persistActiveRecipe()
+        renderPreview()
     }
 
     private fun currentRecipe(): PhotoRecipe = PhotoRecipe(
@@ -1495,11 +1538,14 @@ class MainActivity : ComponentActivity() {
         val generation=previewGeneration.incrementAndGet()
         // A quick tap/release should still show the latest small frame before
         // full-source statistics finish. Export remains locked until the exact follow-up.
-        val preciseAfter = !interactive && previewInteraction
+        // Grain can require a 4 MP native grid. Give taps and film switches the
+        // same quick feedback as slider release, then restore exact coordinates.
+        val preciseAfter = !interactive && (previewInteraction ||
+            (grainSettings.enabled && maxOf(source.width, source.height) > 640))
         if(!interactive || !previewInteraction)previewBarrier.incrementAndGet()
         previewInteraction=interactive
         pendingPreview=PreviewRequest(generation,previewBarrier.get(),
-            PreviewKey(imageGeneration.get(),film.id,intensity,grainSettings,postSettings.development),source,film,sourceUri,grainPreview,postSettings,interactive || preciseAfter,preciseAfter)
+            PreviewKey(imageGeneration.get(),film.id,intensity,grainSettings,postSettings.development,postSettings.lens),source,film,sourceUri,grainPreview,postSettings,interactive || preciseAfter,preciseAfter)
         val wasRendering=rendering
         rendering=true;showOriginal=false;precisePreviewReady=false
         photo.cancelComparison();photo.comparisonEnabled=false
@@ -1520,25 +1566,29 @@ class MainActivity : ComponentActivity() {
             var failure:Exception?=null
             try {
                 val settings=request.key.grain
-                result=previewBaseCache.frame(request.key,request.source,request.interactive,settings.enabled,cancelled,
+                result=previewBaseCache.frame(request.key,request.source,request.interactive,false,cancelled,
                     renderBase={ input ->
                         val layer=if(settings.enabled) {
                             val identifier=settings.resolve(request.film,grainIdentifiers)
-                            requireNotNull(grainStore).prepare(engine.grainRequest(requireNotNull(request.metadata) {
+                            val grainRequest = engine.grainRequest(requireNotNull(request.metadata) {
                                 "请重新读取照片后使用颗粒"
-                            },request.film,identifier,settings.format,settings.manualSize,settings.intensity,settings.seed))
+                            },request.film,identifier,settings.format,settings.manualSize,settings.intensity,settings.seed)
+                            val store = requireNotNull(grainStore)
+                            if (request.interactive) store.interactive(grainRequest, input.width, input.height)
+                            else store.prepare(grainRequest)
                         } else null
                         engine.render(input,request.film,{},cancelled,intensity=request.key.intensity,grain=layer,rawUri=request.uri,
-                            post=PostEditingSettings(development=request.key.development), interactive=request.interactive)
+                            post=PostEditingSettings(development=request.key.development,lens=request.key.lens), interactive=request.interactive)
                     },edit={ owned -> applyPostEditing(applicationContext,owned,request.post,cancelled) })
             } catch(error:Exception) {failure=error}
             val completed=result;val error=failure
+            val finished=SystemClock.elapsedRealtime()
             runOnUiThread {
                 previewTaskRunning=false
                 if(!cancelled()) {
                     if(completed!=null) {
                         if (request.preciseAfter && pendingPreview == null && request.generation == previewGeneration.get()) {
-                            pendingPreview = request.copy(interactive = false, preciseAfter = false)
+                            pendingPreview = request.copy(interactive = false, preciseAfter = false, queuedAt = SystemClock.elapsedRealtime())
                         }
                         rendered=completed
                         precisePreviewReady=!request.interactive && pendingPreview==null
@@ -1546,6 +1596,11 @@ class MainActivity : ComponentActivity() {
                         status.text=if(request.interactive) "实时预览 · ${SystemClock.elapsedRealtime()-started} 毫秒"
                             else "预览已就绪 · ${formatSeconds(SystemClock.elapsedRealtime()-started)} 秒"
                         updatePhoto()
+                        val previewLogTag = "CXOPreview"
+                        if (android.util.Log.isLoggable(previewLogTag, android.util.Log.DEBUG)) {
+                            android.util.Log.d(previewLogTag, "interactive=${request.interactive} queueMs=${started-request.queuedAt} " +
+                                "workerMs=${finished-started} uiSubmitMs=${SystemClock.elapsedRealtime()-finished}")
+                        }
                     } else {
                         rendering=pendingPreview!=null
                         status.text=if(error is CancellationException) "已取消" else "预览生成失败：${error?.message ?: "请重试"}"
@@ -1977,7 +2032,8 @@ class MainActivity : ComponentActivity() {
             isChecked = copiedMask.includeGrain; tag = "mask_grain"
         }
         val postToggle = CatalogGlassToggle(this, env).apply {
-            text = if (source.post.isIdentity) "调色与边框（默认）" else "调色与边框（已调整）"
+            val group = if (DepthLab.enabled) "调色、虚化与边框" else "调色与边框"
+            text = group + if (source.post.isIdentity && source.post.lens == null) "（默认）" else "（已调整）"
             isChecked = copiedMask.includePost; tag = "mask_post"
         }
         panel.addView(filmToggle, LinearLayout.LayoutParams(-1, dp(68)))
@@ -2949,6 +3005,10 @@ class MainActivity : ComponentActivity() {
         postModuleButton.isEnabled=!locked
         postPanel?.isEnabled=!locked
         exportButton.isEnabled = precisePreviewReady && rendered != null && selectedFilm != null && !loading && !rendering && !locked
+        (depthButton as? TextView)?.text = if (postSettings.lens == null) "虚化" else "虚化 ✓"
+        depthButton?.isEnabled = exportButton.isEnabled || (postSettings.lens != null && original != null && !locked && !rendering && !loading)
+        depthButton?.alpha = if (exportButton.isEnabled) 1f else .5f
+        depthButton?.visibility = if (original == null) View.GONE else View.VISIBLE
         intensitySlider.isEnabled = original != null && !locked
         resetIntensityButton.isEnabled = original != null && !locked && intensity != 100
         grainButton.isEnabled = processor != null && !locked
@@ -2993,6 +3053,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         destroyed = true
+        depthDialog?.dismiss()
         histogramGeneration.incrementAndGet()
         imageGeneration.incrementAndGet()
         previewGeneration.incrementAndGet()

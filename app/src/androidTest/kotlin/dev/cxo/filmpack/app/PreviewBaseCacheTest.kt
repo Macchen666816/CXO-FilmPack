@@ -56,6 +56,37 @@ class PreviewBaseCacheTest : AndroidTestCase() {
         } finally {cache.close();source.recycle()}
     }
 
+    fun testReducedInputReusedOnlyForUnchangedSourceDuringGesture() {
+        val source = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        val other = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        val cache = PreviewBaseCache()
+        val inputs = mutableListOf<Bitmap>()
+        fun frame(key: Int, photo: Bitmap, interactive: Boolean = true) {
+            cache.frame(key, photo, interactive, false, { false }, { input ->
+                inputs.add(input)
+                input.copy(Bitmap.Config.ARGB_8888, true)
+            }, { it }).recycle()
+        }
+        try {
+            frame(1, source)
+            frame(2, source)
+            assertSame(inputs[0], inputs[1])
+            source.eraseColor(android.graphics.Color.RED)
+            frame(3, source)
+            assertTrue(inputs[0].isRecycled)
+            assertEquals(android.graphics.Color.RED, inputs[2].getPixel(0, 0))
+            frame(4, other)
+            assertTrue(inputs[2].isRecycled)
+            frame(4, other, false)
+            assertTrue(inputs[3].isRecycled)
+            assertSame(other, inputs[4])
+        } finally {
+            cache.close()
+            source.recycle()
+            other.recycle()
+        }
+    }
+
     fun testCancelledComputationCannotPoisonCache() {
         val source=Bitmap.createBitmap(100,100,Bitmap.Config.ARGB_8888)
         val cache=PreviewBaseCache();var cancel=false;var calls=0

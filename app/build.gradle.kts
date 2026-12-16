@@ -106,9 +106,14 @@ val publicSigningReady = listOf("storeFile", "storePassword", "keyAlias", "keyPa
     .all { !publicSigning.getProperty(it).isNullOrBlank() }
 val publicSigningStore = publicSigning.getProperty("storeFile")?.let(rootProject::file)
 
+val rawBenchmark = providers.gradleProperty("cxoRawBenchmark").orNull == "true"
+val rawOpenMp = providers.gradleProperty("cxoRawOpenMp").orNull?.toBooleanStrict() ?: rawBenchmark
+
+val depthLab = providers.gradleProperty("cxoDepthLab").orNull?.let { file(it) }
+
 android {
     namespace = "dev.cxo.filmpack.app"
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileSdk = 37
     ndkVersion = "30.0.16248370"
     externalNativeBuild {
@@ -120,6 +125,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.cxo.filmpack.app"
+        buildConfigField("boolean", "EXPERIMENTAL_GPU_OUTPUT", "false")
         minSdk = 26
         targetSdk = 37
         versionCode = 30
@@ -148,7 +154,25 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            buildConfigField("boolean", "EXPERIMENTAL_GPU_OUTPUT",
+                (rawBenchmark && providers.gradleProperty("cxoGpuOutput").orNull == "true").toString())
+            manifestPlaceholders["debugLabel"] = if (rawBenchmark) "CXO RAW Bench" else "CXO FilmPack"
+            if (rawBenchmark) {
+                applicationIdSuffix = ".rawbench"
+            }
+            externalNativeBuild.cmake.arguments += "-DCXO_RAW_OPENMP=" + if (rawOpenMp) "ON" else "OFF"
+        }
         // 唯一的正式分发线：发布级运行 + 长期密钥。日常开发与发版都走这里。
+        create("performance") {
+            initWith(getByName("release"))
+            isDebuggable = false
+            applicationIdSuffix = ".rawbench"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            manifestPlaceholders["debugLabel"] = if (depthLab != null) "CXO 深度实验" else "CXO RAW Perf"
+            externalNativeBuild.cmake.arguments += "-DCXO_RAW_OPENMP=ON"
+        }
         create("stable") {
             initWith(getByName("release"))
             isDebuggable = false
@@ -157,6 +181,7 @@ android {
             signingConfig = signingConfigs.getByName("cxoRelease")
         }
     }
+    sourceSets.getByName("performance").manifest.srcFile("src/debug/AndroidManifest.xml")
     testBuildType = providers.gradleProperty("cxoTestBuildType").orElse("debug").get()
 
     compileOptions {
@@ -169,6 +194,12 @@ android {
 }
 
 androidComponents.onVariants { variant ->
+    if (rawBenchmark && variant.buildType == "debug") {
+        variant.outputs.forEach { it.versionName.set("1.1.0-rawbench") }
+    }
+    if (variant.buildType == "performance") {
+        variant.outputs.forEach { it.versionName.set("1.1.0-perf") }
+    }
     if (variant.buildType == "stable") {
         variant.outputs.forEach { output ->
             output.versionCode.set(35)
@@ -183,4 +214,32 @@ dependencies {
     implementation(project(":glass-catalog"))
     implementation(project(":core"))
     implementation(project(":android-adapter"))
+}
+
+// The model and runtime are local inputs only for the opt-in performance build.
+for (type in listOf("debug", "stable", "release", "performance")) {
+    val source = android.sourceSets.getByName(type)
+    if (type == "performance" && depthLab != null) {
+        source.kotlin.srcDirs("src/depthLab/kotlin", "src/depthCommon/kotlin")
+        val stageDepth = tasks.register<StageProductFilmAssets>("stageDepthModel") {
+            from(depthLab.resolve("proxy.onnx"))
+            assetsDirectory.set(layout.buildDirectory.dir("depthLabAssets"))
+            into(assetsDirectory)
+        }
+        androidComponents.onVariants(androidComponents.selector().withBuildType("performance")) { variant ->
+            variant.sources.assets?.addGeneratedSourceDirectory(stageDepth) { it.assetsDirectory }
+        }
+        dependencies.add("performanceImplementation", files(depthLab.resolve("ort.aar")))
+    } else source.kotlin.srcDir("src/noDepth/kotlin")
+}
+
+val testAar = providers.gradleProperty("cxoDepthTestAar").orNull
+if (testAar != null || (depthLab != null && android.testBuildType == "performance")) {
+    require(android.testBuildType == "performance")
+    val tests = android.sourceSets.getByName("androidTest")
+    tests.kotlin.srcDir("src/depthTest/kotlin")
+    if (depthLab == null) {
+        tests.kotlin.srcDir("src/depthCommon/kotlin")
+        dependencies.add("androidTestImplementation", files(requireNotNull(testAar)))
+    } else tests.kotlin.srcDir("src/depthLabTest/kotlin")
 }

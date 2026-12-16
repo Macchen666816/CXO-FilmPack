@@ -83,7 +83,7 @@ class GrainUiTest : ForegroundEditorTest() {
         waitFor("initialization") { find(a,"choose_film").isEnabled }
         val context=instrumentation.targetContext
         assertNull(tagged(a.window.decorView,"bundled_grain_info"))
-        instrumentation.runOnMainSync { a.loadPhoto(Uri.parse("content://dev.cxo.filmpack.app.test.photos/photo-mosaic.png")) }
+        instrumentation.runOnMainSync { a.loadPhoto(Uri.parse("content://${instrumentation.context.packageName}.photos/photo-mosaic.png")) }
         waitFor("baseline photo") { find(a,"export_photo").isEnabled }
         val noGrain=bitmap(a).copy(Bitmap.Config.ARGB_8888,false)!!
         setGrain(a,true)
@@ -94,7 +94,7 @@ class GrainUiTest : ForegroundEditorTest() {
             val (rmse,max)=difference(actual,reference)
             assertTrue("UI grain/reference mismatch $rmse/$max",rmse<.15 && max<=1)
             File(context.cacheDir,"product-ui-grain.png").outputStream().use { actual.compress(Bitmap.CompressFormat.PNG,100,it) }
-            val destination=Uri.parse("content://dev.cxo.filmpack.app.test.photos/product-ui-grain.jpg")
+            val destination=Uri.parse("content://${instrumentation.context.packageName}.photos/product-ui-grain.jpg")
             val save=Instrumentation.ActivityMonitor(IntentFilter(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE);addDataType("image/jpeg")
             },Instrumentation.ActivityResult(Activity.RESULT_OK,Intent().setData(destination)),true)
@@ -138,7 +138,7 @@ class GrainUiTest : ForegroundEditorTest() {
         // GrainPackStoreTest establishes the installed pack before this class.
         val a=activity
         waitFor("initialization") { find(a,"choose_film").isEnabled }
-        instrumentation.runOnMainSync { a.loadPhoto(Uri.parse("content://dev.cxo.filmpack.app.test.photos/photo-mosaic.png")) }
+        instrumentation.runOnMainSync { a.loadPhoto(Uri.parse("content://${instrumentation.context.packageName}.photos/photo-mosaic.png")) }
         waitFor("photo") { find(a,"export_photo").isEnabled }
         setGrain(a,true)
         val context=instrumentation.targetContext

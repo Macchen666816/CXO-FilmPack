@@ -129,6 +129,8 @@ The stable APK is written to `app/build/outputs/apk/stable/app-stable.apk`. See 
 
 Some numerical checks depend on native reference evidence held on the development machine. Running the complete `:core:check` suite after cloning requires those research datasets; building the app does not require running that suite.
 
+For the in-development RAW output acceleration, standalone test package and optional GPU path, see the [technical guide](docs/output-color-acceleration.md) (Chinese). These changes are not included in the published 1.1.0 release.
+
 ## License and acknowledgements
 
 Original project code and materials are covered by the [non-commercial license](LICENSE). **Commercial use without permission is prohibited.** This is a source-available non-commercial license, not an OSI-approved open-source license. Third-party dependencies and resources retain their own terms; see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

@@ -10,6 +10,7 @@ import dev.cxo.filmpack.core.ToneCurvePreset
 data class PostEditingSettings(
     val development: PostProcessSettings = PostProcessSettings(),
     val edge: EdgeDefectSettings = EdgeDefectSettings(),
+    val lens: dev.cxo.filmpack.app.LensRecipe? = null,
 ) {
     val isIdentity: Boolean get() = development.isIdentity && (edge.id.isEmpty() || edge.intensity == 0)
     fun save(p: SharedPreferences) {

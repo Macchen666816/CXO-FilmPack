@@ -2,13 +2,11 @@ package dev.cxo.filmpack.app
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Matrix
 import android.os.SystemClock
 import android.util.Log
 import dev.cxo.filmpack.core.PostProcessSettings
 import dev.cxo.filmpack.core.PostProcessTransform
-import dev.cxo.filmpack.core.FixedWideGamutToSrgb
 import dev.cxo.filmpack.core.RawCameraNormalization
 import dev.cxo.filmpack.core.RawColorIntentEstimator
 import dev.cxo.filmpack.core.RawOriginalTone
@@ -25,8 +23,10 @@ import kotlin.math.sqrt
 /** Camera-linear RAW path with independent source-camera calibration and
  * provider parameters constructed at the actual white-balance temperature.
  */
-internal class RawRenderPipeline(context: Context) {
+internal class RawRenderPipeline(context: Context, private val suppliedOutput: OutputColorTransform? = null,
+                                 private val nativeSensor: Boolean = false) {
     private val context = context.applicationContext
+    private val packedOutput by lazy { suppliedOutput ?: OutputColorTransform.read(this.context) }
     private val cameraProfiles = RawCameraProfiles(this.context)
     private val runtimeBakes = object : LinkedHashMap<String, RawNegativeProviderCatalog.Bake>(4, .75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RawNegativeProviderCatalog.Bake>?): Boolean = size > 3
@@ -60,9 +60,7 @@ internal class RawRenderPipeline(context: Context) {
     private var dngSample: RawColorIntentEstimator.SampledImage? = null
     private var interactiveSourceId: String? = null
     private var interactiveSource: RawInteractiveSceneSample? = null
-    private val outputCmm by lazy {
-        FixedWideGamutToSrgb.read(context.assets.open("films/output-cmm/widegamut-to-srgb.lcmsbin").use { it.readBytes() })
-    }
+
 
     fun supports(source: RawCameraLinear16Photo, film: FilmChoice?): Boolean {
         val camera = cameraProfiles.forModel(source.model, source.make) ?: return false
@@ -123,7 +121,9 @@ internal class RawRenderPipeline(context: Context) {
                     { y, row -> source.readRows(y, 1, row) }, cancelled).develop({ input, output ->
                     input.copyInto(output)
                     adjustment.applyLinearQ15InPlace(output)
-                }, cancelled) else RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height,
+                }, cancelled) else NativeScene.sample(source.width, source.height, adjustment,
+                    null, source::duplicateForStatistics, cancelled)
+                    ?: RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height,
                     { y, target ->
                         source.readRows(y, 1, target)
                         adjustment.applyLinearQ15InPlace(target)
@@ -142,6 +142,7 @@ internal class RawRenderPipeline(context: Context) {
         val renderer = bake?.renderer(if (needsColor) provider.colorStage(
             RawColorIntentEstimator.throughNativePercent(requireNotNull(intents?.scalesAndFilter)), intensity) else null)
         Log.i("CXOPerf", "RAW_PREPARE domain=ProRAW interactive=$interactive film=${film?.token ?: "Original"} elapsedMs=${SystemClock.elapsedRealtime() - prepareStarted}")
+        val sensorPass = sensor?.let { SensorPass(it, nativeSensor) }
         val scratch = ThreadLocal<Array<ShortArray>>()
         return { input, output, _, _ ->
             checkCancelled(cancelled)
@@ -149,8 +150,8 @@ internal class RawRenderPipeline(context: Context) {
                 ?: arrayOf(ShortArray(input.size), ShortArray(input.size)).also(scratch::set)
             input.copyInto(buffers[0])
             adjustment.applyLinearQ15InPlace(buffers[0])
-            if (sensor == null) original(buffers[0], buffers[1]) else {
-                sensor.renderQ15(buffers[0], buffers[0])
+            if (sensorPass == null) original(buffers[0], buffers[1]) else {
+                sensorPass.render(buffers[0], buffers[0])
                 if (rgb != null) rgb.renderQ15(buffers[0], buffers[1], intensity)
                 else requireNotNull(renderer).renderQ15(buffers[0], buffers[1], intensity)
             }
@@ -181,41 +182,42 @@ internal class RawRenderPipeline(context: Context) {
         val transform = transform(source, film, intensity, cancelled, development, interactive)
         val frameStarted = SystemClock.elapsedRealtime()
         val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
-        val sourceRow = ShortArray(source.width * 3)
-        val sampled = ShortArray(outWidth * 3)
-        val normalized = ShortArray(sampled.size)
-        val working = ShortArray(sampled.size)
-        val encoded = ShortArray(sampled.size)
-        val cmm = FloatArray(sampled.size)
-        val sourceOffsets = IntArray(outWidth) { dx ->
-            (dx.toLong() * source.width / outWidth).toInt().coerceIn(0, source.width - 1) * 3
-        }
-        val argb = IntArray(outWidth)
         try {
-            for (dy in 0 until outHeight) {
-                checkCancelled(cancelled)
-                val sourceY = (dy.toLong() * source.height / outHeight).toInt().coerceIn(0, source.height - 1)
-                source.readRows(sourceY, 1, sourceRow)
-                // The RAW colour chain is pointwise. Select the same nearest
-                // samples before rendering instead of computing discarded columns.
-                // Scene statistics still use their independent full-source sampler.
-                for (dx in 0 until outWidth) {
-                    val from = sourceOffsets[dx]
-                    val to = dx * 3
-                    sampled[to] = sourceRow[from]
-                    sampled[to + 1] = sourceRow[from + 1]
-                    sampled[to + 2] = sourceRow[from + 2]
-                }
-                transform(sampled, normalized, working, encoded)
-                for (i in encoded.indices) cmm[i] = encoded[i].toInt() / 32767f
-                beforeOutputCmm?.invoke(cmm, outWidth, dy)
-                outputCmm.render(cmm, cmm)
-                for (dx in 0 until outWidth) {
-                    val i = dx * 3
-                    argb[dx] = Color.rgb(q8(cmm[i]), q8(cmm[i + 1]), q8(cmm[i + 2]))
-                }
-                bitmap.setPixels(argb, 0, outWidth, 0, dy, outWidth, 1)
+            val sourceRow = ShortArray(source.width * 3)
+            val sampled = ShortArray(outWidth * 3)
+            val normalized = ShortArray(sampled.size)
+            val working = ShortArray(sampled.size)
+            val encoded = ShortArray(sampled.size)
+            val cmm = FloatArray(sampled.size)
+            val sourceOffsets = IntArray(outWidth) { dx ->
+                (dx.toLong() * source.width / outWidth).toInt().coerceIn(0, source.width - 1) * 3
             }
+            val bandRows = minOf(32, OutputColorTransform.MAX_PIXELS / outWidth).coerceAtLeast(1)
+            val band = FloatArray(outWidth * bandRows * 3)
+            val argb = IntArray(outWidth * bandRows)
+            for (top in 0 until outHeight step bandRows) {
+                val rows = minOf(bandRows, outHeight - top)
+                for (dy in top until top + rows) {
+                    checkCancelled(cancelled)
+                    val sourceY = (dy.toLong() * source.height / outHeight).toInt().coerceIn(0, source.height - 1)
+                    source.readRows(sourceY, 1, sourceRow)
+                    // Select the same nearest source samples before the pointwise film chain.
+                    for (dx in 0 until outWidth) {
+                        val from = sourceOffsets[dx]
+                        val to = dx * 3
+                        sampled[to] = sourceRow[from]
+                        sampled[to + 1] = sourceRow[from + 1]
+                        sampled[to + 2] = sourceRow[from + 2]
+                    }
+                    transform(sampled, normalized, working, encoded)
+                    for (i in encoded.indices) cmm[i] = encoded[i].toInt() / 32767f
+                    beforeOutputCmm?.invoke(cmm, outWidth, dy)
+                    cmm.copyInto(band, (dy - top) * outWidth * 3)
+                }
+                packedOutput.pack(band, argb, outWidth * rows, cancelled)
+                bitmap.setPixels(argb, 0, outWidth, 0, top, outWidth, rows)
+            }
+            checkCancelled(cancelled)
             val result = applyOrientation(bitmap, source.orientation)
             Log.i("CXOPerf", "RAW_PREVIEW domain=camera interactive=$interactive film=${film?.token ?: "Original"} output=${result.width}x${result.height} prepareMs=${frameStarted - prepareStarted} frameMs=${SystemClock.elapsedRealtime() - frameStarted}")
             return result
@@ -325,7 +327,9 @@ internal class RawRenderPipeline(context: Context) {
             val sampled = if (interactive) interactiveSourceFor(source.decodeId, source.width, source.height,
                 { y, row -> source.readRows(y, 1, row) }, cancelled).develop({ input, output ->
                 adjustment.applyScaledLinearRgb16ToQ15(input, output, scale)
-            }, cancelled) else RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height, { y, normalized ->
+            }, cancelled) else NativeScene.sample(source.width, source.height, adjustment,
+                    scale, source::duplicateForStatistics, cancelled)
+                    ?: RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height, { y, normalized ->
                 source.readRows(y, 1, rawRow)
                 adjustment.applyScaledLinearRgb16ToQ15(rawRow, normalized, scale)
             }, cancelled)
@@ -372,10 +376,11 @@ internal class RawRenderPipeline(context: Context) {
             }
             prepared.renderer(stage)
         }
+        val sensorPass = SensorPass(sensor, nativeSensor)
         return { input, normalized, working, encoded ->
             adjustment.applyScaledLinearRgb16ToQ15(input, normalized,
                 RawCameraNormalization.scale(source.maximumAfterProcess, source.rawBps) * source.cameraLinearScale)
-            sensor.renderQ15(normalized, working)
+            sensorPass.render(normalized, working)
             when {
                 rgbRenderer != null -> rgbRenderer.renderQ15(working, encoded, intensity)
                 renderer != null -> renderer.renderQ15(working, encoded, intensity)
@@ -385,7 +390,6 @@ internal class RawRenderPipeline(context: Context) {
         }
     }
 
-    private fun q8(value: Float): Int = (value.coerceIn(0f, 1f) * 255f + .5f).toInt()
 
     private fun checkCancelled(cancelled: () -> Boolean) {
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException("RAW 操作已取消")

@@ -41,14 +41,18 @@ data class ExportResult(val width: Int, val height: Int, val elapsedMillis: Long
  * Grain is optional; source orientation is applied exactly once.
  */
 class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
-                     private val useNativeEntry: Boolean = true, private val useNativeJpeg: Boolean = true) : java.io.Closeable {
+                     private val useNativeEntry: Boolean = true, private val useNativeJpeg: Boolean = true,
+                     private val useNativeOutput: Boolean = true, private val useGpuOutput: Boolean = BuildConfig.EXPERIMENTAL_GPU_OUTPUT,
+                     private val nativeSensor: Boolean = true) : java.io.Closeable {
     private val context = context.applicationContext
     private val resolver = this.context.contentResolver
     private val rawStoreDelegate = lazy { RawPhotoStore(this.context) }
-    private val rawStore by rawStoreDelegate
+    internal val rawStore by rawStoreDelegate
     private val heifStoreDelegate = lazy { HeifJpegStore(this.context) }
     private val heifStore by heifStoreDelegate
-    private val rawPipeline by lazy { RawRenderPipeline(this.context) }
+    private val packedOutputDelegate = lazy { OutputColorTransform.read(this.context, useNativeOutput, useGpuOutput) }
+    internal val packedOutput by packedOutputDelegate
+    internal val rawPipeline by lazy { RawRenderPipeline(this.context, packedOutput, nativeSensor) }
     val films: List<FilmChoice> = loadFilms()
     private val entry by lazy {
         this.context.assets.open("films/srgb-entry-pix65.cxoentry").buffered().use { FixedSrgbEntryLutIO.read(it) }
@@ -359,6 +363,10 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                post: PostEditingSettings = PostEditingSettings(), interactive: Boolean = false): Bitmap {
         checkCancelled(cancelled)
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
+        if (rawUri != null && post.lens != null && DepthLab.enabled) {
+            val snapshot = LensInput(java.util.concurrent.Executor { it.run() },this,rawUri,film,intensity,post) { grain }
+            return requireNotNull(DepthLab.bridge).preview(context,source,snapshot,post.lens,cancelled)
+        }
         if (rawUri != null) {
             rawStore.openAppleProRaw(rawUri, cancelled)?.use { raw ->
                 grain?.requireDimensions(source.width, source.height)
@@ -375,9 +383,9 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                     max(source.width, source.height).coerceAtLeast(1),
                     source.width.toLong() * source.height, cancelled, intensity,
                     targetDisplaySize = source.width to source.height, development = post.development,
-                    interactive = interactive) { row, width, y ->
-                    grain?.renderPreviewSourceLayout(row, row, width, 0, y)
-                }
+                    interactive = interactive, beforeOutputCmm = grain?.let { layer ->
+                        { row, width, y -> layer.renderPreviewSourceLayout(row, row, width, 0, y) }
+                    })
                 val edited=applyPostEditing(context,result,post,cancelled)
                 progress(100)
                 return edited
@@ -410,6 +418,15 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         require(sourceUri != outputUri) { "请选择新的保存位置，以保留原照片" }
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
         val start = SystemClock.elapsedRealtime()
+        var lens: LensRows? = null
+        var depthInput: Bitmap? = null
+        fun reader(w:Int,h:Int,exif:Int,rgb:Boolean,read:(Int,Int,ShortArray)->Unit): (Int,Int,ShortArray)->Unit {
+            val setting = post.lens ?: return read
+            val port = DepthLab.bridge ?: error("当前版本不支持虚化导出")
+            val rows = port.rows(context,requireNotNull(depthInput),setting,w,h,exif,rgb,read,cancelled)
+            lens = rows
+            return rows::read
+        }
         var decoded: Bitmap? = null; var rendered: Bitmap? = null
         try {
             checkCancelled(cancelled); progress(0)
@@ -417,14 +434,15 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                 val result = export(normalized, film, outputUri, progress, cancelled, intensity, grain, post, settings)
                 return result.copy(elapsedMillis = SystemClock.elapsedRealtime() - start)
             }
+            if (post.lens != null) depthInput = decodePreview(sourceUri,1280,cancelled)
             rawStore.openAppleProRaw(sourceUri, cancelled)?.use { source ->
                 return exportRgb16Rows(source.width, source.height, source.orientation,
-                    source::readRows, dngTransform(source, film, intensity, cancelled, post.development), "Apple-ProRAW", film, outputUri,
+                    reader(source.width,source.height,source.orientation,false,source::readRows), dngTransform(source, film, intensity, cancelled, post.development), "Apple-ProRAW", film, outputUri,
                     progress, cancelled, grain, start, post, settings)
             }
             rawStore.openCameraIfRaw(sourceUri, cancelled)?.use { source ->
                 rawPipeline.requireSupported(source, if (intensity == 0) null else film)
-                return exportRawCamera(source, film, outputUri, progress, cancelled, intensity, grain, start, post, settings)
+                return exportRawCamera(source, reader(source.width,source.height,source.orientation,false,source::readRows), film, outputUri, progress, cancelled, intensity, grain, start, post, settings)
             }
             // JPEG/PNG can be decoded in bounded strips and encoded MCU-by-MCU.
             // Preserve EXIF orientation in the output rather than repeatedly
@@ -445,6 +463,12 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                 var output = FloatArray(width*batchRows*3)
                 val pixels = IntArray(width*batchRows)
                 var batchTop = -1
+                if (post.lens != null) reader(width,source.height,source.orientation,true) { y,n,dst ->
+                    val colors = IntArray(width*n)
+                    source.readRows(y,n,colors)
+                    for (i in colors.indices) for (c in 0..2)
+                        dst[i*3+c] = (((colors[i] ushr (16-c*8)) and 255)*257).toShort()
+                }
                 ParallelFilmTransform(apply,cancelled,after = { tile,w,x,y ->
                     finishRgbOutput(tile, w, x, intensity, grain != null) { values ->
                         grain?.renderSourceLayout(values,values,w,x,y)
@@ -468,6 +492,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                                     input[offset+1] = (Color.green(pixel)*257).toShort()
                                     input[offset+2] = (Color.blue(pixel)*257).toShort()
                                 }
+                                lens?.read(top,rows,input)
                                 packNanos += System.nanoTime()-tick
                                 tick = System.nanoTime()
                                 parallel.render(input,output,width,0,top)
@@ -506,6 +531,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
             // the retained small previews. Large photos are explicitly reported resized.
             require(grain == null) { "颗粒保存需要支持原尺寸分区读取的照片" }
             val pixels = minOf(32_000_000L,maxOf(1_000_000L,Runtime.getRuntime().maxMemory()*35/100/12))
+            require(post.lens == null) { "此格式不支持分区虚化导出" }
             val photo = decode(sourceUri,Int.MAX_VALUE,pixels)
             decoded = photo.bitmap
             checkCancelled(cancelled); progress(5)
@@ -528,6 +554,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
             deleteOutput(outputUri)
             throw failure
         } finally {
+            lens?.close(); depthInput?.recycle()
             rendered?.recycle(); decoded?.recycle()
         }
     }
@@ -559,26 +586,28 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         val width = if (source.orientation >= 5) displayHeight else displayWidth
         val height = if (source.orientation >= 5) displayWidth else displayHeight
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val row = ShortArray(source.width * 3)
-        val sampled = ShortArray(width * 3)
-        val working = FloatArray(sampled.size)
-        val pixels = IntArray(width)
         try {
-            for (y in 0 until height) {
-                checkCancelled(cancelled)
-                source.readRows((y.toLong() * source.height / height).toInt(), 1, row)
-                for (x in 0 until width) {
-                    val from = (x.toLong() * source.width / width).toInt() * 3
-                    row.copyInto(sampled, x * 3, from, from + 3)
+            val row = ShortArray(source.width * 3)
+            val sampled = ShortArray(width * 3)
+            val working = FloatArray(sampled.size)
+            val bandRows = minOf(32, OutputColorTransform.MAX_PIXELS / width).coerceAtLeast(1)
+            val band = FloatArray(width * bandRows * 3)
+            val pixels = IntArray(width * bandRows)
+            for (top in 0 until height step bandRows) {
+                val rows = minOf(bandRows, height - top)
+                for (y in top until top + rows) {
+                    checkCancelled(cancelled)
+                    source.readRows((y.toLong() * source.height / height).toInt(), 1, row)
+                    for (x in 0 until width) {
+                        val from = (x.toLong() * source.width / width).toInt() * 3
+                        row.copyInto(sampled, x * 3, from, from + 3)
+                    }
+                    apply(sampled, working, width, 0)
+                    grain?.renderPreviewSourceLayout(working, working, width, 0, y)
+                    working.copyInto(band, (y - top) * width * 3)
                 }
-                apply(sampled, working, width, 0)
-                grain?.renderPreviewSourceLayout(working, working, width, 0, y)
-                outputCmm.render(working, working)
-                for (x in 0 until width) {
-                    fun channel(c: Int) = (working[x * 3 + c].coerceIn(0f, 1f) * 255f).roundToInt()
-                    pixels[x] = Color.rgb(channel(0), channel(1), channel(2))
-                }
-                bitmap.setPixels(pixels, 0, width, 0, y, width, 1)
+                packedOutput.pack(band, pixels, width * rows, cancelled)
+                bitmap.setPixels(pixels, 0, width, 0, top, width, rows)
             }
             checkCancelled(cancelled)
             val result = source.applyOrientation(bitmap)
@@ -594,12 +623,12 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
     }
 
     /** Prepare one immutable RAW plan and give each row worker private scratch. */
-    private fun exportRawCamera(source: RawCameraLinear16Photo, film: FilmChoice, outputUri: Uri,
+    private fun exportRawCamera(source: RawCameraLinear16Photo, read: (Int,Int,ShortArray)->Unit, film: FilmChoice, outputUri: Uri,
                                 progress: (Int) -> Unit, cancelled: () -> Boolean, intensity: Int,
                                 grain: PhotoGrainLayer?, start: Long, post: PostEditingSettings, settings: ExportSettings): ExportResult {
         val apply = rawPipeline.prepareRows(source, film, intensity, post.development, cancelled)
         val scratch = ThreadLocal<RawExportScratch>()
-        return exportRgb16Rows(source.width, source.height, source.orientation, source::readRows,
+        return exportRgb16Rows(source.width, source.height, source.orientation, read,
             { rawInput, output, _, _ ->
                 val local = scratch.get()?.takeIf { it.encoded.size == rawInput.size }
                     ?: RawExportScratch(rawInput.size).also { scratch.set(it) }
@@ -620,14 +649,16 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         val streamStart = System.nanoTime()
         val postRenderer = if (post.isIdentity) null else PostEditingRenderer(context, post, width, height, orientation)
         val batchRows = (524_288 / width / 8 * 8).coerceIn(8, 32)
+        val nativePacked = useNativeOutput && (!useGpuOutput || packedOutput.gpuDisabled) && packedOutput.nativeAvailable
+        val legacyOutput = !useGpuOutput && !nativePacked
         var input = ShortArray(width * batchRows * 3)
-        var floats = FloatArray(input.size)
+        var floats = if (nativePacked) FloatArray(0) else FloatArray(input.size)
         val pixels = IntArray(width * batchRows)
         var batchTop = -1
         ParallelFilmTransform(apply = apply, cancelled = cancelled, after = { tile, w, x, y ->
             // Grain stays in source coordinates, before the output ICC stage.
             grain?.renderSourceLayout(tile, tile, w, x, y)
-            outputCmm.render(tile, tile)
+            if (legacyOutput) outputCmm.render(tile, tile)
         }, workers = exportWorkers).use { parallel ->
             resolver.openOutputStream(outputUri, "wt")?.use { stream ->
                 ExportImageWriter.write(stream, width, height, orientation, settings,
@@ -637,20 +668,34 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
                         batchTop = top
                         val rows = minOf(batchRows, height - top)
                         val size = width * rows * 3
-                        if (input.size != size) { input = ShortArray(size); floats = FloatArray(size) }
+                        if (input.size != size) {
+                            input = ShortArray(size)
+                            if (!nativePacked) floats = FloatArray(size)
+                        }
                         var tick = System.nanoTime()
                         readRows(top, rows, input)
                         readNanos += System.nanoTime() - tick
                         tick = System.nanoTime()
-                        parallel.render(input, floats, width, 0, top)
-                        computeNanos += System.nanoTime() - tick
+                        if (nativePacked) {
+                            parallel.renderPacked(input, pixels, width, 0, top) { working, result, count ->
+                                for (offset in 0 until count step OutputColorTransform.MAX_PIXELS) {
+                                    checkCancelled(cancelled)
+                                    packedOutput.packNativeOnly(working, result,
+                                        minOf(OutputColorTransform.MAX_PIXELS, count - offset), offset, offset)
+                                }
+                            }
+                        } else parallel.render(input, floats, width, 0, top)
+                        val elapsed = System.nanoTime() - tick
+                        computeNanos += elapsed
                         tick = System.nanoTime()
-                        for (i in 0 until width * rows) {
-                            val o = i * 3
-                            pixels[i] = Color.rgb((floats[o].coerceIn(0f, 1f) * 255f).roundToInt(),
-                                (floats[o + 1].coerceIn(0f, 1f) * 255f).roundToInt(),
-                                (floats[o + 2].coerceIn(0f, 1f) * 255f).roundToInt())
-                        }
+                        if (legacyOutput) {
+                            for (i in 0 until width * rows) {
+                                val offset = i * 3
+                                pixels[i] = Color.rgb((floats[offset].coerceIn(0f, 1f) * 255f).roundToInt(),
+                                    (floats[offset + 1].coerceIn(0f, 1f) * 255f).roundToInt(),
+                                    (floats[offset + 2].coerceIn(0f, 1f) * 255f).roundToInt())
+                            }
+                        } else if (!nativePacked) packedOutput.pack(floats, pixels, width * rows, cancelled)
                         postRenderer?.apply(pixels,top,width*rows)
                         packNanos += System.nanoTime() - tick
                     }
@@ -662,7 +707,8 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
         checkCancelled(cancelled); progress(100)
         val streamNanos = System.nanoTime() - streamStart
         Log.i("CXOPerf", "$route ${film.token} ${width}x${height} workers=$exportWorkers " +
-            "readMs=${readNanos/1_000_000} filmGrainCmmMs=${computeNanos/1_000_000} packMs=${packNanos/1_000_000} " +
+            "readMs=${readNanos/1_000_000} computeMs=${computeNanos/1_000_000} " +
+            "computeIncludesPacking=$nativePacked postPackMs=${packNanos/1_000_000} " +
             "encodeIoOtherMs=${(streamNanos-readNanos-computeNanos-packNanos)/1_000_000} totalMs=${SystemClock.elapsedRealtime() - start}")
         val dimensions = settings.dimensions(if (orientation >= 5) height else width, if (orientation >= 5) width else height)
         return ExportResult(dimensions.first,dimensions.second,SystemClock.elapsedRealtime() - start,false)
@@ -701,6 +747,7 @@ class PhotoProcessor(context: Context, private val exportWorkers: Int = 4,
 
     /** Call on the processing worker after queued work has observed cancellation. */
     override fun close() {
+        if (packedOutputDelegate.isInitialized()) packedOutput.close()
         if (heifStoreDelegate.isInitialized()) heifStore.close()
         if (rawStoreDelegate.isInitialized()) rawStore.close()
     }

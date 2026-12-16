@@ -1,6 +1,7 @@
 package dev.cxo.filmpack.app
 
 import android.graphics.Bitmap
+import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
 
@@ -14,11 +15,37 @@ internal class PreviewBaseCache(private val interactiveEdge: Int = 640) : java.i
     private var smallKey: Any? = null
     private var small: Bitmap? = null
 
+    // The unedited input stays constant across slider values. Keep one reduced
+    // copy only during a gesture; renderBase must treat its input as read-only.
+    private var inputOwner: WeakReference<Bitmap>? = null
+    private var inputGeneration = 0
+    private var reducedInput: Bitmap? = null
+
+    private fun releaseInput() {
+        reducedInput?.recycle()
+        reducedInput = null
+        inputOwner = null
+    }
+
+    private fun interactiveInput(source: Bitmap): Bitmap {
+        val generation = source.generationId
+        if (inputOwner?.get() === source && inputGeneration == generation) {
+            reducedInput?.let { return it }
+        }
+        releaseInput()
+        return shrink(source).also {
+            inputOwner = WeakReference(source)
+            inputGeneration = generation
+            reducedInput = it
+        }
+    }
+
     fun frame(key: Any, source: Bitmap, interactive: Boolean, preserveInputGrid: Boolean,
               cancelled: () -> Boolean, renderBase: (Bitmap) -> Bitmap,
               edit: (Bitmap) -> Bitmap): Bitmap {
         fun check() { if (cancelled()) throw CancellationException() }
         check()
+        if (!interactive || preserveInputGrid) releaseInput()
         val base = if (!interactive) {
             if (fullKey != key || full == null) {
                 val next = renderBase(source)
@@ -36,8 +63,7 @@ internal class PreviewBaseCache(private val interactiveEdge: Int = 640) : java.i
                     val rendered = renderBase(source)
                     try { shrink(rendered) } finally { rendered.recycle() }
                 } else {
-                    val input = shrink(source)
-                    try { renderBase(input) } finally { input.recycle() }
+                    renderBase(interactiveInput(source))
                 }
                 try { check() } catch (failure: Throwable) { next.recycle(); throw failure }
                 small?.recycle(); small = next; smallKey = key
@@ -60,6 +86,7 @@ internal class PreviewBaseCache(private val interactiveEdge: Int = 640) : java.i
     }
 
     override fun close() {
+        releaseInput()
         full?.recycle(); small?.recycle()
         full = null; small = null; fullKey = null; smallKey = null
     }

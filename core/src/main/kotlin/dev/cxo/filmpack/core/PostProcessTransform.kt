@@ -56,6 +56,21 @@ class PostProcessTransform(val settings: PostProcessSettings) {
         cached(settings.copy(exposureEv = 0f, temperature = 0, tint = 0))
     }
 
+    /** Detached snapshot for platform-specific exact RAW statistics. Null scale denotes ProPhoto Q15. */
+    class SceneTables(val gains: ShortArray, val coordinates: FloatArray, val grid: FloatArray)
+
+    fun sceneTables(scale: Double?): SceneTables {
+        val transform = if (scale == null) this else rawResidual
+        val gains = if (scale == null) ShortArray(0) else {
+            require(scale.isFinite() && scale > 0)
+            val channels = gainsFor(scale)
+            ShortArray(3 * 65536).also { out ->
+                channels.forEachIndexed { i, values -> values.copyInto(out, i * 65536) }
+            }
+        }
+        return SceneTables(gains, linearCoordinates.copyOf(), transform.linearGrid.copyOf())
+    }
+
     private class ScaledGains(val scaleBits: Long, val channels: Array<ShortArray>)
     @Volatile private var scaledGains: ScaledGains? = null
 

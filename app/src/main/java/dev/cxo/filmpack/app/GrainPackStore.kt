@@ -76,6 +76,11 @@ class GrainPackStore(context: Context) : Closeable {
         }
     }
 
+    fun interactive(request: PhotoGrainRequest, width: Int, height: Int): PhotoGrainLayer {
+        if (loader == null) prepare(request)
+        return requireNotNull(loader).interactive(request, width, height)
+    }
+
     fun prepare(request: PhotoGrainRequest): PhotoGrainLayer {
         if (loader == null) {
             ensureInstalled()

@@ -7,6 +7,41 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @Suppress("DEPRECATION")
 class ParallelFilmTransformTest : InstrumentationTestCase() {
+    fun testPackedWorkersPreserveRowsCoordinatesAndRecoverAfterPackFailure() {
+        val active = AtomicInteger()
+        var shouldFail = false
+        var cancel = false
+        val apply: (ShortArray, FloatArray, Int, Int) -> Unit = { input, output, _, _ ->
+            for (i in input.indices) output[i] = input[i].toFloat()
+        }
+        for (workers in listOf(1, 2, 4)) {
+            ParallelFilmTransform(apply, { cancel }, after = { output, w, x, y ->
+                for (i in output.indices) output[i] += x + y + i / 3 / w
+            }, workers = workers).use { parallel ->
+                val source = ShortArray(5 * 9 * 3) { it.toShort() }
+                val pixels = IntArray(source.size / 3)
+                val pack: (FloatArray, IntArray, Int) -> Unit = { output, result, count ->
+                    active.incrementAndGet()
+                    try {
+                        if (shouldFail) throw IllegalStateException("pack failed")
+                        for (i in 0 until count) result[i] = output[i * 3].toInt()
+                    } finally { active.decrementAndGet() }
+                }
+                shouldFail = true
+                try { parallel.renderPacked(source, pixels, 5, 3, 11, pack); fail() }
+                catch (expected: IllegalStateException) { assertEquals("pack failed", expected.message) }
+                assertEquals(0, active.get())
+                shouldFail = false
+                cancel = true
+                try { parallel.renderPacked(source, pixels, 5, 3, 11, pack); fail() }
+                catch (_: CancellationException) { }
+                cancel = false
+                parallel.renderPacked(source, pixels, 5, 3, 11, pack)
+                for (i in pixels.indices) assertEquals(i * 3 + 3 + 11 + i / 5, pixels[i])
+            }
+        }
+    }
+
     fun testWholeRowsAndFourPixelLanesMatchSerialAcrossShapes() {
         val apply: (ShortArray,FloatArray,Int,Int) -> Unit = { src,dst,width,x ->
             for (i in src.indices) dst[i] = (src[i].toInt() and 65535).toFloat() + ((x+i/3%width) and 3)*.125f

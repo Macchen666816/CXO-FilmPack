@@ -2,12 +2,12 @@
     <application android:debuggable="true">
         <provider
             android:name="dev.cxo.filmpack.app.PhotoFixtureProvider"
-            android:authorities="dev.cxo.filmpack.app.test.photos"
+            android:authorities="${applicationId}.photos"
             android:exported="true"
             android:grantUriPermissions="true" />
         <provider
             android:name="dev.cxo.filmpack.app.BatchFixtureDocumentsProvider"
-            android:authorities="dev.cxo.filmpack.app.test.batch"
+            android:authorities="${applicationId}.batch"
             android:exported="true"
             android:permission="android.permission.MANAGE_DOCUMENTS"
             android:grantUriPermissions="true" />

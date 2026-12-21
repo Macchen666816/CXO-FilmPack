@@ -35,6 +35,66 @@ class GrainLiveSettingsTest : ForegroundEditorTest() {
         }
         fail(label)
     }
+    // Keep tests out of the user's photo library, including the onPause save.
+    private fun isolate(a: MainActivity) {
+        val dir = File(a.cacheDir,"grain-test-catalog")
+        MainActivity::class.java.getDeclaredField("libraryStore").apply { isAccessible=true }
+            .set(a, PhotoLibraryStore(a,dir))
+        (field(a,"libraryPhotos") as MutableList<*>).clear()
+        MainActivity::class.java.getDeclaredField("grainSettings").apply { isAccessible=true }.set(a, GrainSettings())
+    }
+
+    fun testImmediateApplyOnPortraitRaw() {
+        val context=instrumentation.targetContext
+        val prefs=context.getSharedPreferences("photo-settings",0)
+        val saved=GrainSettings.read(prefs)
+        val file=File.createTempFile("grain-portrait-", ".RW2",context.cacheDir)
+        try {
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/P1055542.RW2")).use { input -> file.outputStream().use { input.copyTo(it) } }
+            if (file.length()<1024) return
+            val a=activity
+            val root=a.window.decorView
+            waitFor("initialized") {find(root,"choose_film")?.isEnabled==true}
+            val uri=Uri.fromFile(file)
+            main {
+                isolate(a)
+                val store=field(a,"libraryStore") as PhotoLibraryStore
+                val item=store.createEntry(uri, PhotoRecipe(filmToken="KodakEktar100"))
+                @Suppress("UNCHECKED_CAST")
+                (field(a,"libraryPhotos") as MutableList<LibraryPhoto>).add(item)
+                a.loadPhoto(uri)
+            }
+            waitFor("normal preview") {find(root,"export_photo")!!.isEnabled}
+            val generation=imageGeneration(a)
+            main {find(root,"grain_settings")!!.performClick()}
+            instrumentation.waitForIdleSync()
+            main {
+                val d=dialog(a)!!.window!!.decorView
+                (find(d,"grain_enabled") as CatalogGlassToggle).isChecked=true
+                find(d,"grain_apply")!!.performClick()
+            }
+            waitFor("settled grain") {field(a,"loading")==false && field(a,"rendering")==false}
+            main {
+                val message=(field(a,"status") as android.widget.TextView).text.toString()
+                assertTrue(message,find(root,"export_photo")!!.isEnabled)
+                assertEquals(generation+1,imageGeneration(a))
+                assertTrue(settings(a).enabled)
+                val grid=field(a,"grainPreview") as PhotoGrainPreview
+                assertEquals(8144,grid.sourceWidth)
+                assertEquals(5424,grid.sourceHeight)
+                assertEquals(2,grid.invocationScale)
+                assertTrue(grid.bitmap.height>grid.bitmap.width)
+                val entry=(field(a,"libraryStore") as PhotoLibraryStore).load().single()
+                assertEquals("KodakEktar100",entry.recipe.filmToken)
+                assertEquals(settings(a),entry.recipe.grain)
+            }
+        } finally {
+            saved.save(prefs)
+            file.delete()
+        }
+    }
+
     fun testLiveChangesDecodeOnceAndCancelThenApply() {
         val preferences=instrumentation.targetContext.getSharedPreferences("photo-settings",0)
         val saved=GrainSettings.read(preferences)
@@ -43,7 +103,7 @@ class GrainLiveSettingsTest : ForegroundEditorTest() {
         waitFor("initialization") {find(root,"choose_film")?.isEnabled==true && field(a,"grainIdentifiers").let {it is List<*> && it.isNotEmpty()}}
         val localFixture=File(instrumentation.targetContext.cacheDir,"grain-live-mosaic.png")
         instrumentation.context.assets.open("photo-mosaic.png").use {input -> localFixture.outputStream().use {input.copyTo(it)}}
-        main {MainActivity::class.java.getDeclaredField("grainSettings").let {it.isAccessible=true;it.set(a,GrainSettings())};a.loadPhoto(Uri.fromFile(localFixture))}
+        main {isolate(a);a.loadPhoto(Uri.fromFile(localFixture))}
         waitFor("baseline photo") {find(root,"export_photo")!!.isEnabled}
         val initialGeneration=imageGeneration(a)
         try {
@@ -95,9 +155,7 @@ class GrainLiveSettingsTest : ForegroundEditorTest() {
         } finally {
             main {dialog(a)?.dismiss()}
             instrumentation.waitForIdleSync()
-            val localFixture=File(instrumentation.targetContext.cacheDir,"grain-live-mosaic.png")
-        instrumentation.context.assets.open("photo-mosaic.png").use {input -> localFixture.outputStream().use {input.copyTo(it)}}
-        main {MainActivity::class.java.getDeclaredField("grainSettings").let {it.isAccessible=true;it.set(a,saved)};saved.save(preferences)}
+            saved.save(preferences)
         }
     }
 }

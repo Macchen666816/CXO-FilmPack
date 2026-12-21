@@ -23,11 +23,24 @@ target_compile_definitions(cxo_dng_sdk PUBLIC qAndroid=1 qMacOS=0 qWinOS=0 qLinu
     qDNGThreadSafe=1 qDNGValidate=0 qDNGValidateTarget=0 qDNGUseStdInt=1)
 target_compile_options(cxo_dng_sdk PRIVATE -O3 -Wno-multichar -ffunction-sections -fdata-sections)
 target_link_libraries(cxo_dng_sdk PUBLIC z)
-add_library(cxo_raw SHARED raw_bridge.cpp apple_proraw_bridge.cpp)
+add_library(cxo_raw SHARED raw_bridge.cpp apple_proraw_bridge.cpp indigo_dng_bridge.cpp)
 target_compile_features(cxo_raw PRIVATE cxx_std_17)
 target_compile_options(cxo_raw PRIVATE -O3 -Wall -Wextra -Werror)
 target_link_options(cxo_raw PRIVATE -Wl,-z,max-page-size=16384)
 target_link_libraries(cxo_raw PRIVATE cxo_raw_vendor cxo_dng_sdk)
+
+option(CXO_RAW_OPENMP "Benchmark NDK OpenMP in the camera RAW decoder" OFF)
+if(CXO_RAW_OPENMP)
+    # LibRaw headers change with OpenMP. Compile the bridge with the same ABI.
+    target_compile_options(cxo_raw_vendor PUBLIC -fopenmp)
+    target_compile_definitions(cxo_raw_vendor PUBLIC LIBRAW_FORCE_OPENMP CXO_RAW_OPENMP)
+    target_link_options(cxo_raw PRIVATE -fopenmp -static-openmp)
+endif()
+
+add_library(cxo_output SHARED output_bridge.cpp scene_bridge.cpp sensor_bridge.cpp)
+target_compile_features(cxo_output PRIVATE cxx_std_17)
+target_compile_options(cxo_output PRIVATE -O3 -Wall -Wextra -Werror -fno-fast-math -ffp-contract=off)
+target_link_options(cxo_output PRIVATE -Wl,-z,max-page-size=16384)
 
 if(NOT ANDROID_ABI STREQUAL "arm64-v8a")
     add_library(cxo_entry SHARED unsupported.cpp)

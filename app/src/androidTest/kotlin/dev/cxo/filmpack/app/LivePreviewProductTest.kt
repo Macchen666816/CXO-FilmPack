@@ -75,7 +75,14 @@ class LivePreviewProductTest : ForegroundEditorTest() {
     private fun ready(uri:Uri):MainActivity {
         val a=activity
         waitFor("initialization") {find(a.window.decorView,"choose_film")?.isEnabled==true}
-        main {a.loadPhoto(uri)}
+        main {
+            // Every case starts with a fresh recipe, even when the fixture was edited previously.
+            val dir = File(a.cacheDir, "live-test-catalog")
+            MainActivity::class.java.getDeclaredField("libraryStore").apply { isAccessible=true }
+                .set(a, PhotoLibraryStore(a, dir))
+            (field(a,"libraryPhotos") as MutableList<*>).clear()
+            a.loadPhoto(uri)
+        }
         waitFor("precise photo") {find(a.window.decorView,"export_photo")!!.isEnabled}
         return a
     }
@@ -84,9 +91,69 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         PhotoProcessor(instrumentation.targetContext).use {engine ->
             val source=engine.decodePreview(uri)
             val expected=engine.render(source,film,{}, {false},intensity=intensity,rawUri=uri,post=post)
-            try {main {assertTrue("Final frame must equal direct precise pipeline",bitmap(a).sameAs(expected))}}
+            try {
+                var same=false
+                main { same=bitmap(a).sameAs(expected) }
+                assertTrue("Final frame must equal direct precise pipeline, post=${field(a,"postSettings")} intensity=${field(a,"intensity")}",same)
+            }
             finally {source.recycle();expected.recycle()}
         }
+    }
+    fun testParallelRgbMatchesSerialIncludingOddEdges() {
+        val context=instrumentation.targetContext
+        val source=Bitmap.createBitmap(513,333,Bitmap.Config.ARGB_8888)
+        val pixels=IntArray(513*333) { (it * 7919) or 0x80000000.toInt() }
+        source.setPixels(pixels,0,513,0,0,513,333)
+        try {
+            PhotoProcessor(context).use { engine ->
+                for (strength in listOf(0,75,120)) {
+                    val post=PostEditingSettings(PostProcessSettings(brightness=15))
+                    fun frame(fast:Boolean)=engine.render(source,engine.films.first(),{}, {false},strength,post=post,interactive=fast)
+                    val expected=frame(false)
+                    val actual=frame(true)
+                    try { assertTrue("Parallel RGB strength $strength", expected.sameAs(actual)) }
+                    finally { expected.recycle(); actual.recycle() }
+                }
+            }
+        } finally { source.recycle() }
+    }
+    private fun awaitWrites(a:MainActivity) {
+        (field(a,"previewIO") as java.util.concurrent.ExecutorService).submit {}.get()
+    }
+    fun testReopenSettledAndCompositionTabs() {
+        val uri=fixture()
+        val a=ready(uri)
+        val root=a.window.decorView
+        val before=bitmap(a)
+        awaitWrites(a)
+        val generation=field(a,"previewGeneration") as java.util.concurrent.atomic.AtomicInteger
+        val initial=generation.get()
+        main { a.loadPhoto(uri) }
+        waitFor("restored") {find(root,"export_photo")!!.isEnabled}
+        assertEquals("Reload should not submit a render", initial+1, generation.get())
+        assertTrue(before.sameAs(bitmap(a)))
+        if (!ExperimentalLab.isAvailable) return
+        main { find(root,"module_composition")!!.performClick() }
+        instrumentation.waitForIdleSync()
+        main { find(root,"enter_composition_mode")!!.performClick() }
+        waitFor("crop controls") { find(root,"comp_rotate_90")?.isShown == true }
+        val capture=(instrumentation as android.test.InstrumentationTestRunner).arguments.getString("inspectTabs")=="yes"
+        if (capture) SystemClock.sleep(3500)
+        main { find(root,"comp_tab_perspective")!!.performClick() }
+        instrumentation.waitForIdleSync()
+        assertFalse(find(root,"comp_rotate_90")!!.isShown)
+        if (capture) SystemClock.sleep(3500)
+        main { find(root,"comp_cancel")!!.performClick() }
+    }
+    private fun rawFixture(): File {
+        val file=File(instrumentation.targetContext.cacheDir,"raw-fixtures/P1035087.RW2")
+        if (!file.isFile) {
+            file.parentFile!!.mkdirs()
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/P1035087.RW2")).use { input -> file.outputStream().use { input.copyTo(it) } }
+            if (file.length()<1024) file.delete()
+        }
+        return file
     }
     fun testPostChangesBeforeReleaseAndLatestValueWins() {
         val uri=fixture();val a=ready(uri);val root=a.window.decorView
@@ -134,7 +201,7 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         report("film",first)
     }
     fun testRawDevelopmentRerendersFilmAndFinalIsPrecise() {
-        val raw=File(instrumentation.targetContext.cacheDir,"raw-fixtures/P1035087.RW2")
+        val raw=rawFixture()
         val args=(instrumentation as android.test.InstrumentationTestRunner).arguments
         val uri=args.getString("liveRawSource")?.let(Uri::parse) ?: Uri.fromFile(raw).also {
             assertTrue("Stage S9 fixture",raw.isFile)
@@ -154,7 +221,7 @@ class LivePreviewProductTest : ForegroundEditorTest() {
         report("raw_post",first)
     }
     fun testQuickRawReleaseShowsLatestSmallFrameBeforePreciseResult() {
-        val raw=File(instrumentation.targetContext.cacheDir,"raw-fixtures/P1035087.RW2")
+        val raw=rawFixture()
         assertTrue("Stage S9 fixture",raw.isFile)
         val uri=Uri.fromFile(raw)
         val a=ready(uri);val root=a.window.decorView

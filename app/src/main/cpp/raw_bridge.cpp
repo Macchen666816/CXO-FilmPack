@@ -1,4 +1,12 @@
 #include <jni.h>
+#include <chrono>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
+#include <pthread.h>
+#ifdef CXO_RAW_OPENMP
+#include <omp.h>
+#endif
 #include <libraw/libraw.h>
 #include <sys/mman.h>
 #include <fcntl.h>
@@ -11,12 +19,27 @@
 #include <string>
 
 namespace {
+void setRawThreads(int count) {
+#ifdef CXO_RAW_OPENMP
+    omp_set_dynamic(0);
+    omp_set_num_threads(count);
+#else
+    (void)count;
+#endif
+}
 struct Cancelled : std::exception {};
 struct Probe {
     JNIEnv *env;
     jobject object;
     jmethodID method;
+#ifdef CXO_RAW_OPENMP
+    // JNI local references and JNIEnv belong to the calling thread only.
+    pthread_t owner = pthread_self();
+#endif
     bool cancelled() {
+#ifdef CXO_RAW_OPENMP
+        if (!pthread_equal(owner, pthread_self())) return false;
+#endif
         if (env->ExceptionCheck()) return true;
         const bool value = env->CallBooleanMethod(object,method);
         return value || env->ExceptionCheck();
@@ -47,6 +70,38 @@ struct Mapping {
     }
     ~Mapping() { if (data != MAP_FAILED) munmap(data,bytes); if (fd >= 0) close(fd); }
 };
+#ifdef __aarch64__
+// LibRaw 0.22.3 copy_mem_image uses gamma_curve(1,1,2,65536) here.
+// That curve is identity. Keep all flips, exceptional layouts and non-linear
+// curves on LibRaw's own path; Android applies EXIF orientation downstream.
+bool packLinearCamera(LibRaw &raw, void *data, int w, int h, Probe &probe) {
+    const auto &d = raw.imgdata;
+    const auto &p = d.params;
+    if (!d.image || d.sizes.flip != 0 || w != d.sizes.width || h != d.sizes.height ||
+        !raw.get_internal_data_pointer()->output_data.histogram ||
+        (d.progress_flags & LIBRAW_PROGRESS_THUMB_MASK) < LIBRAW_PROGRESS_PRE_INTERPOLATE ||
+        !p.no_auto_bright || p.bright != 1 || p.gamm[0] != 1 || p.gamm[1] != 1)
+        return false;
+
+    auto *dst = static_cast<uint16_t *>(data);
+    for (int y = 0; y < h; ++y) {
+        if ((y & 31) == 0) probe.check();
+        const auto *row = d.image + size_t(y) * w;
+        int x = 0;
+        for (; x + 8 <= w; x += 8) {
+            const auto rgba = vld4q_u16(row[x]);
+            const uint16x8x3_t rgb = {{rgba.val[0], rgba.val[1], rgba.val[2]}};
+            vst3q_u16(dst, rgb);
+            dst += 24;
+        }
+        for (; x < w; ++x) {
+            for (int c = 0; c < 3; ++c) *dst++ = row[x][c];
+        }
+    }
+    return true;
+}
+#endif
+
 const std::array<uint16_t,65536> &srgbTable() {
     static const auto table = [] {
         std::array<uint16_t,65536> result{};
@@ -79,6 +134,7 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decode(JNIEnv *env,jobject,jstring inp
         const auto method=env->GetMethodID(env->GetObjectClass(cancellation),"isCancelled","()Z");
         if (!method) return nullptr;
         Probe probe{env,cancellation,method}; probe.check();
+        setRawThreads(1);
         LibRaw raw;
         raw.set_progress_handler(progress,&probe);
         raw.imgdata.rawparams.max_raw_memory_mb=768;
@@ -142,7 +198,10 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decode(JNIEnv *env,jobject,jstring inp
 // Camera-domain companion for the established sRGB bridge. The file payload remains
 // headerless RGB16LE, but the returned metadata explicitly declares its numeric domain.
 extern "C" JNIEXPORT jstring JNICALL
-Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstring input,jstring output,jobject cancellation) {
+Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstring input,jstring output,jobject cancellation,
+        jint threads, jlongArray timings, jboolean originalCopy) {
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
     std::string out;
     try {
         const auto in=utf8(env,input); out=utf8(env,output);
@@ -150,6 +209,7 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstri
         const auto method=env->GetMethodID(env->GetObjectClass(cancellation),"isCancelled","()Z");
         if (!method) return nullptr;
         Probe probe{env,cancellation,method}; probe.check();
+        setRawThreads(threads >= 1 && threads <= 4 ? threads : 1);
         LibRaw raw;
         raw.set_progress_handler(progress,&probe);
         raw.imgdata.rawparams.max_raw_memory_mb=768;
@@ -179,15 +239,39 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_decodeCamera(JNIEnv *env,jobject,jstri
             p.cropbox[0]=crop.cleft-sizes.left_margin; p.cropbox[1]=crop.ctop-sizes.top_margin;
             p.cropbox[2]=crop.cwidth; p.cropbox[3]=crop.cheight;
         }
+        const auto opened = Clock::now();
         check(raw.unpack(),"RAW unpack"); probe.check();
+        const auto unpacked = Clock::now();
         check(raw.dcraw_process(),"RAW develop"); probe.check();
+        const auto developed = Clock::now();
         int w,h,colors,bps; raw.get_mem_image_format(&w,&h,&colors,&bps);
         if(w<=0 || h<=0 || colors!=3 || bps!=16 || uint64_t(w)*h>60'000'000ULL)
             throw std::runtime_error("Unsupported developed RAW format");
+        bool packed = false;
         {
             Mapping cache(out.c_str(),size_t(w)*h*6);
-            check(raw.copy_mem_image(cache.data,w*6,0),"RAW camera RGB conversion");
+#ifdef __aarch64__
+            if (!originalCopy) packed = packLinearCamera(raw, cache.data, w, h, probe);
+#else
+            (void)originalCopy;
+#endif
+            if (!packed) check(raw.copy_mem_image(cache.data,w*6,0),"RAW camera RGB conversion");
             probe.check();
+        }
+        if (timings && env->GetArrayLength(timings) >= 6) {
+            const auto micros = [](Clock::duration delta) {
+                return std::chrono::duration_cast<std::chrono::microseconds>(delta).count();
+            };
+            const jlong values[] = {micros(opened-start), micros(unpacked-opened),
+                micros(developed-unpacked), micros(Clock::now()-developed),
+#ifdef CXO_RAW_OPENMP
+                omp_get_max_threads(),
+#else
+                1,
+#endif
+                packed ? 1 : 0
+            };
+            env->SetLongArrayRegion(timings, 0, 6, values);
         }
         const auto &c=raw.imgdata.color;
         double minimumPreMul = 1.0;
@@ -228,6 +312,7 @@ Java_dev_cxo_filmpack_app_NativeRawBridge_probeRaw(JNIEnv *env,jobject,jstring i
         const auto method=env->GetMethodID(env->GetObjectClass(cancellation),"isCancelled","()Z");
         if (!method) return JNI_FALSE;
         Probe probe{env,cancellation,method}; probe.check();
+        setRawThreads(1);
         LibRaw raw;
         raw.imgdata.rawparams.max_raw_memory_mb=768;
         raw.set_progress_handler(progress,&probe);

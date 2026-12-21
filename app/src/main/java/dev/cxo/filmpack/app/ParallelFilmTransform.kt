@@ -19,6 +19,7 @@ internal class ParallelFilmTransform(
     private val executor = if (workers > 1) Executors.newFixedThreadPool(workers) else null
     private val inputs = arrayOfNulls<ShortArray>(workers)
     private val outputs = arrayOfNulls<FloatArray>(workers)
+    private val packed = arrayOfNulls<IntArray>(workers)
 
     fun render(source: ShortArray, destination: FloatArray, width: Int, x: Int, y: Int = 0) {
         require(width > 0 && source.size == destination.size && source.size % (width*3) == 0)
@@ -41,6 +42,46 @@ internal class ParallelFilmTransform(
                 checkCancellation()
                 output.copyInto(destination,start)
             }
+        }
+        execute(jobs)
+    }
+
+    /** Produce final pixels on each CPU worker, avoiding an aggregate float copy
+     * and a second serial output pass. The pack callback must be thread-safe. */
+    fun renderPacked(source: ShortArray, destination: IntArray, width: Int, x: Int, y: Int = 0,
+                     pack: (FloatArray, IntArray, Int) -> Unit) {
+        require(width > 0 && source.size % (width * 3) == 0 && destination.size >= source.size / 3)
+        val rows = source.size / 3 / width
+        val count = minOf(workers, rows)
+        val jobs = (0 until count).map { worker ->
+            val start = (rows * worker / count) * width * 3
+            val end = (rows * (worker + 1) / count) * width * 3
+            val length = end - start
+            val input = inputs[worker]?.takeIf { it.size == length }
+                ?: ShortArray(length).also { inputs[worker] = it }
+            val output = outputs[worker]?.takeIf { it.size == length }
+                ?: FloatArray(length).also { outputs[worker] = it }
+            val pixels = packed[worker]?.takeIf { it.size == length / 3 }
+                ?: IntArray(length / 3).also { packed[worker] = it }
+            source.copyInto(input, 0, start, end)
+            Callable {
+                checkCancellation()
+                apply(input, output, width, x)
+                after(output, width, x, y + start / 3 / width)
+                checkCancellation()
+                // A batch may be wider than a single output tile.
+                pack(output, pixels, length / 3)
+                checkCancellation()
+                pixels.copyInto(destination, start / 3)
+            }
+        }
+        execute(jobs)
+    }
+
+    private fun <T> execute(jobs: List<Callable<T>>) {
+        if (executor == null) {
+            for (job in jobs) job.call()
+            return
         }
         // Ordinary worker failures are observed after every job finishes. Owner
         // interruption is terminal: close joins cancelled workers before unwind.

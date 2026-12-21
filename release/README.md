@@ -5,30 +5,34 @@
 | 变体 | 用途 | 版本 | 签名 |
 |---|---|---|---|
 | `debug` | 开发调试 | `defaultConfig` 里的值 | Android debug 证书 |
-| `stable` | **唯一发版线** | `1.1.0 / 35` | 本地长期密钥 |
+| `stable` | **唯一发版线** | `1.2.0 / 36` | 本地长期密钥 |
 
 `preview` 与 `publicBeta` 已于 2026-11-06 删除，对应的发布门槛任务一并移除（Git 提交 `a6b7ae3`）。现在构建不会因为资产清权、依赖许可或发布者记录而失败——**工程里不存在自设的发布门槛**。
 
-当前正式发布版本为 **1.1.0 / versionCode 35**，发布说明见 [1.1.0更新](../docs/releases/1.1.0.md)。本版包括图库、每图配方、照片多选批量导出、胶片前调整和RAW高光余量修复。
+当前正式版为 **1.2.0 / versionCode 36**。[更新说明](../docs/releases/1.2.0.md)
 
-前一阶段包通过核心检查、61项模拟器用例、小屏手势导航14项补充检查及K40 77项完整回归。导出弹窗修复重建后的最终发布包通过K40 17项专项、小屏模拟器4项及lint（0错误/56警告）。验收范围见 [前端审核](../docs/1.1.0-frontend-audit.md)与 [K40真机验收](../docs/1.1.0-k40-validation.md)，不将不同设备和重复检查相加。
 
-## 1.1.0 发布附件
+
+## 1.2.0 发布附件
 
 | 文件 | 用途 |
 |---|---|
-| `CXO-FilmPack-1.1.0.apk` | 正式签名四ABI通用包，Android8.0+；已内置颗粒资源 |
+| `CXO-FilmPack-1.2.0.apk` | 正式签名四ABI通用包，Android8.0+；已内置颗粒资源 |
 | `native-grain8-v1.cxograinpack` | 源码构建所需资源，放入工程根目录的 `releases/`；普通用户只需APK |
 | `CXO-FilmPack-LibRaw-0.22.3-source.tar.gz` | 对应LibRaw第三方源码附件 |
 | `SHA256SUMS.txt` | 发布附件的SHA256校验值 |
 
-1.1.0 APK SHA256：
+## 模型与运行时
 
-```text
-79018d5bbf933b65e7104beaabd42ef9d0d9f94b07e0027a46685450e15a1abf
+从同一版本 Release 下载 APK，按 SHA256SUMS.txt 校验后，在下载目录执行以下命令。请使用空目录，避免覆盖本地模型。构建时用 `-PcxoDepthLab=/path/to/models` 指定该目录，默认目录为 `~/.gradle/cxo-depth`。
+
+```sh
+mkdir models
+unzip -jn CXO-FilmPack-1.2.0.apk 'assets/*.onnx' -d models
+curl -fL https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar -o models/ort.aar
 ```
 
-导出弹窗重叠修复后已重新构建APK，当前hash见上；此前77项K40回归属于修复前二进制，补充UI与高度验收见[重叠修复记录](../docs/1.1.0-export-sheet-fix.md)。重命名不影响hash，上传时使用该修复包。正式签名从1.0.1/33直接覆盖升级到1.1.0/35，保留应用数据。
+[模型来源和许可](../THIRD_PARTY_NOTICES/Models.txt)随 APK 提供，SegFormer 仅供研究或评估，默认关闭。
 
 ## 长期签名密钥
 
@@ -70,7 +74,7 @@ JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home' \
 
 ## 版本号策略
 
-`stable` 的 `versionCode`／`versionName` 在 `app/build.gradle.kts` 的 `androidComponents.onVariants` 里设置，当前正式版本为 `35 / 1.1.0`，上个正式版本是 `33 / 1.0.1`；`34 / 1.0.2`为中间本地开发阶段，未单独发布。对外发布新版本时递增 `versionCode`，供系统和分发渠道识别版本顺序。Android Studio 默认运行的 `debug` 仍采用 `defaultConfig` 的历史预览版本号；验证正式版请在 Build Variants 选择 `stable`，或显式执行 `:app:assembleStable` 并安装对应APK。开发机同签名、同code的APK通常也可覆盖安装；低code升级受降级限制，换证书则会签名冲突。
+`stable` 的 `versionCode`／`versionName` 在 `app/build.gradle.kts` 的 `androidComponents.onVariants` 里设置，当前正式版本为 `36 / 1.2.0`，上个正式版本是 `35 / 1.1.0`；`34 / 1.0.2`为中间本地开发阶段，未单独发布。对外发布新版本时递增 `versionCode`，供系统和分发渠道识别版本顺序。Android Studio 默认运行的 `debug` 仍采用 `defaultConfig` 的历史预览版本号；验证正式版请在 Build Variants 选择 `stable`，或显式执行 `:app:assembleStable` 并安装对应APK。开发机同签名、同code的APK通常也可覆盖安装；低code升级受降级限制，换证书则会签名冲突。
 
 ## 迁移记录（已完成）
 

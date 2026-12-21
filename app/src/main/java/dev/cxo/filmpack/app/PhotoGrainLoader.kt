@@ -37,6 +37,21 @@ class PhotoGrainLoader(
     private val loadSource: (NativeGrain8Catalog.Definition) -> ByteArray,
 ) {
     private data class Key(val identifier: String, val scaleBits: Int, val seed: Long, val orientation: Int)
+    private var lastLayer: Pair<PhotoGrainRequest, PhotoGrainLayer>? = null
+    private var reduced: PhotoGrainLayer? = null
+
+    @Synchronized
+    fun interactive(request: PhotoGrainRequest, width: Int, height: Int): PhotoGrainLayer {
+        val full = prepare(request)
+        if (width == full.width && height == full.height) return full
+        reduced?.takeIf { it.width == width && it.height == height }?.let { return it }
+        val transpose = full.sourceExifOrientation >= 5
+        return PhotoGrainLayer(width, height,
+            full.kernel.reducedPreview(width, height, full.width, full.height),
+            if (transpose) height else width, if (transpose) width else height,
+            full.sourceExifOrientation, full.invocationScale).also { reduced = it }
+    }
+
     private var sourceIdentifier: String? = null
     private var sourceRgb: ByteArray? = null
     private var preparationKey: Key? = null
@@ -44,6 +59,7 @@ class PhotoGrainLoader(
 
     @Synchronized
     fun prepare(request: PhotoGrainRequest): PhotoGrainLayer {
+        lastLayer?.takeIf { it.first == request }?.let { return it.second }
         require(request.sourceWidth > 0 && request.sourceHeight > 0) { "无法读取原照片尺寸" }
         val orientation = NativeGrain8Orientation.fromExifDisplayTransform(request.sourceExifOrientation)
         require(request.invocationScale in 0..2) { "颗粒预览暂只支持0到2级" }
@@ -67,11 +83,16 @@ class PhotoGrainLoader(
         val kernel = NativeGrain8Patch(prepared.bytes,prepared.size,prepared.size,prepared.period,
             definition.amplitude(request.intensity),request.color,request.neutralizeRedBlue)
         return PhotoGrainLayer(if (orientation >= 4) height else width,if (orientation >= 4) width else height,
-            kernel,width,height,request.sourceExifOrientation,request.invocationScale)
+            kernel,width,height,request.sourceExifOrientation,request.invocationScale).also {
+                lastLayer = request to it
+                reduced = null
+            }
     }
 
     @Synchronized
     fun clear() {
+        lastLayer = null
+        reduced = null
         sourceIdentifier = null; sourceRgb = null; preparationKey = null; preparation = null
     }
 

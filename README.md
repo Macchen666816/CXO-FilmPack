@@ -18,9 +18,9 @@ RAW 显影 · 胶片色彩 · 颗粒 · 后处理
 
 在 Android 上给照片加入胶片色彩与颗粒。从相机 RAW 开始显影，也可以直接编辑 JPEG、PNG 和 HEIC。照片在设备上处理，无需上传。
 
-**1.1.0 · 图库与批量工作流**：导入多张照片，每张保留自己的设置；选中照片后复制配方、批量保存。曝光与色彩调整在胶片之前生效，RAW 调整保留可用高光余量。
+**1.2.0 · 人像与景深**　点选对焦、调节虚拟光圈、精修人像，裁切和透视分栏操作。交互调色加入 GPU 加速，重新打开照片可先看上次的预览。
 
-[版本更新](docs/releases/1.1.0.md) · [K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/works/cxo-filmpack)
+[版本更新](docs/releases/1.2.0.md) · [1.1.0 K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/works/cxo-filmpack)
 
 ## RAW 效果展示
 
@@ -67,7 +67,7 @@ iPhone 与 iPad 用户请按 [iOS 项目说明](https://github.com/alfred8huang/
 
 ### Android · [GitHub Issues](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
-在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) 下载 **CXO-FilmPack-1.1.0.apk**，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
+在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.2.0) 下载 **CXO-FilmPack-1.2.0.apk**，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
 
 APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原图位置和编辑配方，原文件需保留在授权位置；它不会复制或备份原图。
 
@@ -88,6 +88,10 @@ APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原�
 
 导出为 SDR sRGB；TIFF 为 8 位 RGB，不提供 16 位或 HDR 输出。153 项胶片与风格中有 7 项实验模型。
 
+## 1.2.0 更新
+
+[完整更新说明](docs/releases/1.2.0.md) · 九个模型已内置。SegFormer 精细人脸分割默认关闭，仅供研究或评估。[模型许可](THIRD_PARTY_NOTICES/Models.txt)
+
 ## 1.1.0 更新
 
 - 新增持久图库、每图配方、照片多选与批量导出；支持复制、粘贴和同步编辑设置。
@@ -106,6 +110,8 @@ APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原�
 
 首次构建前，从 Release 下载 `native-grain8-v1.cxograinpack`，放到项目根目录的 `releases/` 下。该资源包不存入 Git。
 
+
+构建 stable 还需按[发布说明](release/README.md)准备模型和 ONNX Runtime。
 ```sh
 # 日常开发，无需正式签名密钥
 ./gradlew :app:assembleDebug
@@ -128,6 +134,8 @@ APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原�
 正式版输出位于 `app/build/outputs/apk/stable/app-stable.apk`。签名配置见 [发布说明](release/README.md)；密钥与密码不随仓库提供。`stable` 是唯一正式发布线，`preview` / `publicBeta` 已归档。
 
 部分数值验证依赖开发机上的原版对照证据，克隆仓库后执行完整 `:core:check` 需要对应研究数据；应用构建不要求运行这些验证。
+
+[RAW 输出加速与性能实验](docs/output-color-acceleration.md)
 
 ## 协议与致谢
 

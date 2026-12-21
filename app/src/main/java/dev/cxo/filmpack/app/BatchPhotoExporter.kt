@@ -45,6 +45,7 @@ internal data class BatchPhotoFailure(val name: String, val reason: String)
 internal data class BatchPhotoResult(
     val total: Int, val succeeded: Int, val failures: List<BatchPhotoFailure>,
     val cancelled: Boolean, val elapsedMillis: Long,
+    val diagnostics: List<ExperimentalDiagnosticItem> = emptyList(),
 ) {
     val remaining: Int get() = total - succeeded - failures.size
 }
@@ -111,7 +112,8 @@ internal class BatchPhotoExporter(
     private val grainStore: GrainPackStore,
     private val grainIdentifiers: List<String>,
 ) {
-    private val resolver = context.applicationContext.contentResolver
+    private val appContext = context.applicationContext
+    private val resolver = appContext.contentResolver
 
     fun run(sources: List<Uri>, settings: BatchPhotoSettings, destination: BatchPhotoDestination,
             progress: (BatchPhotoProgress) -> Unit, cancelled: () -> Boolean): BatchPhotoResult {
@@ -124,7 +126,12 @@ internal class BatchPhotoExporter(
         val queue = items.distinctBy { it.uri }
         require(queue.isNotEmpty()) { "请先选择照片" }
         val started = SystemClock.elapsedRealtime()
+        val exportSettings = queue.first().settings.export
+        if (ExperimentalLab.isAvailable && exportSettings.contactSheetMode) {
+            return runContactSheet(queue, exportSettings, destination, progress, cancelled, started)
+        }
         val failures = mutableListOf<BatchPhotoFailure>()
+        val allDiagnostics = mutableListOf<ExperimentalDiagnosticItem>()
         var succeeded = 0
         var stopped = false
         for ((index, item) in queue.withIndex()) {
@@ -152,8 +159,9 @@ internal class BatchPhotoExporter(
                 val created = destination.create(outputName(name, settings, index), settings.export.format.mimeType)
                 require(created != source) { "保存位置不能覆盖原照片" }
                 output = created
-                engine.export(source, settings.film, created, ::report, cancelled,
-                    settings.intensity, grain, settings.post, settings.export)
+                val result = engine.export(source, settings.film, created, ::report, cancelled,
+                    settings.intensity, grain, settings.post, settings.export, frameNumber = index + 1)
+                allDiagnostics += result.diagnostics
                 destination.finalize(created)
                 succeeded++
                 report(100)
@@ -168,7 +176,70 @@ internal class BatchPhotoExporter(
             }
         }
         return BatchPhotoResult(queue.size, succeeded, failures.toList(), stopped,
-            SystemClock.elapsedRealtime() - started)
+            SystemClock.elapsedRealtime() - started, allDiagnostics.distinct())
+    }
+
+    private fun runContactSheet(
+        queue: List<BatchPhotoItem>,
+        exportSettings: ExportSettings,
+        destination: BatchPhotoDestination,
+        progress: (BatchPhotoProgress) -> Unit,
+        cancelled: () -> Boolean,
+        started: Long,
+    ): BatchPhotoResult {
+        val sheetName = "contact-sheet-${exportSettings.contactSheet.format.name.lowercase()}-${System.currentTimeMillis()}.${exportSettings.format.extension}"
+        val created = destination.create(sheetName, exportSettings.format.mimeType)
+        var stopped = false
+        try {
+            val exportItems = queue.mapIndexed { idx, item ->
+                if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                val s = item.settings
+                val grain = if (s.grain.enabled) {
+                    val g = s.grain
+                    val identifier = g.resolve(s.film, grainIdentifiers)
+                    val preview = engine.decodeGrainPreview(item.uri, cancelled = cancelled)
+                    try {
+                        if (cancelled()) throw CancellationException()
+                        grainStore.prepare(engine.grainRequest(preview, s.film, identifier,
+                            g.format, g.manualSize, g.intensity, g.seed, fullResolution = true))
+                    } finally { preview.bitmap.recycle() }
+                } else null
+                ContactSheetExportItem(
+                    uri = item.uri,
+                    film = s.film,
+                    intensity = s.intensity,
+                    grain = grain,
+                    post = s.post,
+                    displayName = item.displayName?.takeIf { it.isNotBlank() } ?: sourceName(item.uri),
+                )
+            }
+            val stage = ExperimentalLab.facade.exportContactSheet(
+                context = appContext,
+                processor = engine,
+                items = exportItems,
+                outputUri = created,
+                settings = exportSettings,
+                progress = { pct ->
+                    val curIdx = ((pct * queue.size) / 100).coerceIn(0, queue.lastIndex)
+                    val curName = queue[curIdx].displayName?.takeIf { it.isNotBlank() } ?: sourceName(queue[curIdx].uri)
+                    progress(BatchPhotoProgress(curIdx + 1, queue.size, curName, pct, 0, 0, SystemClock.elapsedRealtime() - started, created))
+                },
+                cancelled = cancelled,
+            )
+            destination.finalize(created)
+            progress(BatchPhotoProgress(queue.size, queue.size, sheetName, 100, queue.size, 0, SystemClock.elapsedRealtime() - started, created))
+            return BatchPhotoResult(queue.size, queue.size, emptyList(), false,
+                SystemClock.elapsedRealtime() - started, stage.diagnostics)
+        } catch (failure: Exception) {
+            engine.deleteOutput(created)
+            if (cancelled() || failure is CancellationException || Thread.currentThread().isInterrupted) {
+                stopped = true
+                return BatchPhotoResult(queue.size, 0, emptyList(), stopped, SystemClock.elapsedRealtime() - started)
+            }
+            val reason = failure.message?.takeIf { it.isNotBlank() } ?: "联系表导出失败"
+            return BatchPhotoResult(queue.size, 0, listOf(BatchPhotoFailure(sheetName, reason)), false,
+                SystemClock.elapsedRealtime() - started)
+        }
     }
 
     private fun sourceName(uri: Uri): String = runCatching {

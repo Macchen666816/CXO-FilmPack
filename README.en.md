@@ -18,9 +18,9 @@ This repository covers Android, including the examples, release notes and build 
 
 Develop camera RAW files or edit JPEG, PNG and HEIC on your Android device. Processing stays on your device; photos do not need to be uploaded.
 
-**1.1.0 · A library and batch workflow.** Import multiple photos, keep a separate recipe for each one, copy settings and export a selection. Exposure and color adjustments now run before film rendering, preserving available RAW highlight headroom.
+**1.2.0 · Portraits and depth of field** — Tap to focus, adjust aperture, retouch skin and correct perspective. GPU-assisted previews and a configurable cache make repeat edits faster.
 
-[Release notes](docs/releases/1.1.0.md) · [K40 validation](docs/1.1.0-k40-validation.md) (Chinese) · [Website](https://chenji.art/works/cxo-filmpack)
+[Release notes](docs/releases/1.2.0.md) · [1.1.0 K40 validation](docs/1.1.0-k40-validation.md) (Chinese) · [Website](https://chenji.art/works/cxo-filmpack)
 
 ## RAW examples
 
@@ -67,7 +67,7 @@ For iPhone and iPad, follow the [iOS project instructions](https://github.com/al
 
 ### Android · [GitHub Issues](https://github.com/Macchen666816/CXO-FilmPack/issues)
 
-Download **CXO-FilmPack-1.1.0.apk** from the [1.1.0 Release](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.1.0) and allow installation from your chosen source. Users of the signed stable build can update in place and keep their app data.
+Download **CXO-FilmPack-1.2.0.apk** from the [1.2.0 Release](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.2.0) and allow installation from your chosen source. Users of the signed stable build can update in place and keep their app data.
 
 The APK includes the grain resources; no separate pack is needed to use the app. The library stores source locations and editing recipes. Keep the original files at their authorized locations: the library does not copy or back them up.
 
@@ -88,6 +88,10 @@ The release APK is a four-ABI package containing `arm64-v8a`, `armeabi-v7a`, `x8
 
 Exports are SDR sRGB. TIFF output is 8-bit RGB; 16-bit and HDR export are not available. Seven of the 153 film / style models are experimental.
 
+## 1.2.0
+
+[Release notes](docs/releases/1.2.0.md) · Nine models are bundled. SegFormer face parsing is disabled by default and limited to research or evaluation. [Model licenses](THIRD_PARTY_NOTICES/Models.txt)
+
 ## What's new in 1.1.0
 
 - Added a persistent library, per-photo recipes, multi-photo selection and batch export, with copy / paste / synchronize settings.
@@ -106,6 +110,8 @@ The project uses Kotlin, Android NDK and CMake. Android Studio's bundled JBR is 
 
 Before the first build, download `native-grain8-v1.cxograinpack` from the Release and place it in `releases/` at the project root. This resource pack is not stored in Git.
 
+
+For stable builds, also [prepare the model assets and ONNX Runtime](release/README.md).
 ```sh
 # Development build; no stable signing key required
 ./gradlew :app:assembleDebug
@@ -128,6 +134,8 @@ Before the first build, download `native-grain8-v1.cxograinpack` from the Releas
 The stable APK is written to `app/build/outputs/apk/stable/app-stable.apk`. See the [release guide](release/README.md) for signing configuration. Keys and passwords are not included. `stable` is the only release line; `preview` and `publicBeta` are archived.
 
 Some numerical checks depend on native reference evidence held on the development machine. Running the complete `:core:check` suite after cloning requires those research datasets; building the app does not require running that suite.
+
+[RAW output acceleration and benchmarks](docs/output-color-acceleration.md)
 
 ## License and acknowledgements
 

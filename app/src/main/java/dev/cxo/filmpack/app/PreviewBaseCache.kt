@@ -1,6 +1,7 @@
 package dev.cxo.filmpack.app
 
 import android.graphics.Bitmap
+import dev.cxo.filmpack.core.PostProcessSettings
 import java.lang.ref.WeakReference
 import java.util.concurrent.CancellationException
 import kotlin.math.roundToInt
@@ -10,6 +11,19 @@ import kotlin.math.roundToInt
  * base are retained. The key includes development settings; only decorations
  * may reuse an existing film output. */
 internal class PreviewBaseCache(private val interactiveEdge: Int = 640) : java.io.Closeable {
+    /** Canonical cache key covering all stages up to Stage 7 (Grain runs after Stage 5 Portrait). */
+    data class PreviewKey(
+        val image: Int,
+        val film: String,
+        val intensity: Int,
+        val grain: GrainSettings,
+        val development: PostProcessSettings,
+        val lens: LensRecipe?,
+        val denoise: DenoiseConfig = DenoiseConfig(),
+        val perspective: PerspectiveConfig = PerspectiveConfig(),
+        val portrait: PortraitConfig = PortraitConfig(),
+        val indigoColorMode: IndigoColorMode = IndigoColorMode.LINEAR,
+    )
     private var fullKey: Any? = null
     private var full: Bitmap? = null
     private var smallKey: Any? = null

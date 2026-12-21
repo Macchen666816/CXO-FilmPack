@@ -13,7 +13,7 @@ import kotlin.math.*
  * RAW input stays in its original code range until the regular film transform. */
 internal class LensScene(
     private val context: Context, private val input: LensInput, private val original: Bitmap,
-    private val cancelled: () -> Boolean
+    private val cancelled: () -> Boolean, private val interactive: Boolean = false,
 ) {
     val width = original.width
     val height = original.height
@@ -32,6 +32,11 @@ internal class LensScene(
     private fun active() { if (cancelled()) throw CancellationException() }
 
     fun upload(z: FloatArray, zw: Int, zh: Int): LensGpu {
+        val bytes = buildRgbaDepthBuffer(z, zw, zh)
+        return LensGpu.create(width,height,bytes)
+    }
+
+    internal fun buildRgbaDepthBuffer(z: FloatArray, zw: Int, zh: Int): ByteBuffer {
         val bytes = ByteBuffer.allocateDirect(width*height*16).order(ByteOrder.nativeOrder())
         val data = bytes.asFloatBuffer()
         fun sample(sw: Int, sh: Int, orientation: Int, read: (Int,Int,ShortArray)->Unit) {
@@ -60,12 +65,16 @@ internal class LensScene(
                 }
             }
         }
-        engine.rawStore.openAppleProRaw(input.uri,cancelled)?.use { src ->
-            val apply = engine.dngTransform(src,input.film,input.strength,cancelled,input.post.development)
+        val canProbeRaw = input.uri != android.net.Uri.EMPTY &&
+            (input.uri.scheme == "file" || input.uri.scheme == "content")
+        val proRaw = if (canProbeRaw) engine.rawStore.openAppleProRaw(input.uri, cancelled) else null
+        val cameraRaw = if (canProbeRaw && proRaw == null) engine.rawStore.openCameraIfRaw(input.uri, cancelled) else null
+        proRaw?.use { src ->
+            val apply = engine.dngTransform(src,input.film,input.strength,cancelled,input.post.development,interactive)
             raw = { codes, dst -> apply(codes,dst,width,0) }
             sample(src.width,src.height,src.orientation,src::readRows)
-        } ?: engine.rawStore.openCameraIfRaw(input.uri,cancelled)?.use { src ->
-            val apply = engine.rawPipeline.prepareRows(src,input.film,input.strength,input.post.development,cancelled)
+        } ?: cameraRaw?.use { src ->
+            val apply = engine.rawPipeline.prepareRows(src,input.film,input.strength,input.post.development,cancelled,interactive)
             val normalized = ShortArray(width*3)
             val work = ShortArray(width*3)
             val encoded = ShortArray(width*3)
@@ -98,10 +107,11 @@ internal class LensScene(
                 data.put((y*width+x)*4+3,a+(b-a)*(v-y0))
             }
         }
-        return LensGpu.create(width,height,bytes)
+        bytes.rewind()
+        return bytes
     }
 
-    fun develop(values: ShortBuffer): Bitmap {
+    fun develop(values: ShortBuffer, skipGrain: Boolean = false): Bitmap {
         val apply = raw
         val output = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
         val row = IntArray(width)
@@ -123,14 +133,25 @@ internal class LensScene(
                         values.get()
                     }
                     apply(codes,floats)
-                    grain?.kernel?.renderNormalizedRgb(floats,floats,width,0,y)
+                    if (!skipGrain) {
+                        grain?.kernel?.renderNormalizedRgb(floats,floats,width,0,y)
+                    }
                     engine.packedOutput.pack(floats,row,width,cancelled)
                 }
                 output.setPixels(row,0,width,0,y,width,1)
             }
             if (apply != null) return applyPostEditing(context,output,input.post,cancelled)
-            return engine.render(output,input.film,{},cancelled,input.strength,grain,null,input.post.copy(lens=null))
-                .also { if (it !== output) output.recycle() }
+            return engine.render(
+                output,
+                input.film,
+                {},
+                cancelled,
+                input.strength,
+                if (skipGrain) null else grain,
+                null,
+                input.post.copy(lens = null),
+                interactive = interactive,
+            ).also { if (it !== output) output.recycle() }
         } catch (failure: Throwable) {
             output.recycle()
             throw failure

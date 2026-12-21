@@ -61,13 +61,7 @@ class PostProcessTransform(val settings: PostProcessSettings) {
 
     fun sceneTables(scale: Double?): SceneTables {
         val transform = if (scale == null) this else rawResidual
-        val gains = if (scale == null) ShortArray(0) else {
-            require(scale.isFinite() && scale > 0)
-            val channels = gainsFor(scale)
-            ShortArray(3 * 65536).also { out ->
-                channels.forEachIndexed { i, values -> values.copyInto(out, i * 65536) }
-            }
-        }
+        val gains = if (scale == null) ShortArray(0) else previewGains(scale)
         return SceneTables(gains, linearCoordinates.copyOf(), transform.linearGrid.copyOf())
     }
 
@@ -188,8 +182,16 @@ class PostProcessTransform(val settings: PostProcessSettings) {
         }
     }
 
-    private fun bake(): FloatArray {
-        val out=FloatArray(65*65*65*3)
+    /** Small detached inputs for the preview shader. Share the exact gain rounding
+     * with the CPU without forcing construction of the 65-cubed colour table. */
+    fun previewGains(scale: Double): ShortArray {
+        require(scale.isFinite() && scale > 0)
+        return ShortArray(3 * 65536).also { out ->
+            gainsFor(scale).forEachIndexed { c, values -> values.copyInto(out, c * 65536) }
+        }
+    }
+
+    fun previewChannels(): Array<FloatArray> {
         val gain=2.0.pow(settings.exposureEv.toDouble())
         val warmth=settings.temperature/100.0;val tint=settings.tint/100.0
         val gains=doubleArrayOf(2.0.pow(.45*warmth+.15*tint),2.0.pow(-.30*tint),2.0.pow(-.45*warmth+.15*tint))
@@ -201,6 +203,12 @@ class PostProcessTransform(val settings: PostProcessSettings) {
             val v=(lin*gain*gains[c]/norm).coerceIn(0.0,1.0)
             ch[c][i]=(if(v<=.0031308) 12.92*v else 1.055*v.pow(1.0/2.4)-.055).toFloat()
         }
+        return ch
+    }
+
+    private fun bake(): FloatArray {
+        val out=FloatArray(65*65*65*3)
+        val ch = previewChannels()
         var index=0
         for(ri in 0..64) for(gi in 0..64) for(bi in 0..64) {
             var r=ch[0][ri];var g=ch[1][gi];var b=ch[2][bi]

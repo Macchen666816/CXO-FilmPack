@@ -44,4 +44,14 @@ internal object DepthBokeh {
         }
         return result
     }
+
+    fun srgbToLinear(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return if (c <= 0.04045f) c / 12.92f else ((c + 0.055f) / 1.055f).pow(2.4f)
+    }
+
+    fun linearToSrgb(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return if (c <= 0.0031308f) 12.92f * c else 1.055f * c.pow(1f / 2.4f) - 0.055f
+    }
 }

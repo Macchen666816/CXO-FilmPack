@@ -24,7 +24,8 @@ import kotlin.math.sqrt
  * provider parameters constructed at the actual white-balance temperature.
  */
 internal class RawRenderPipeline(context: Context, private val suppliedOutput: OutputColorTransform? = null,
-                                 private val nativeSensor: Boolean = false) {
+                                 private val nativeSensor: Boolean = false,
+                                 private val accelerator: PreviewDevelopment? = null) {
     private val context = context.applicationContext
     private val packedOutput by lazy { suppliedOutput ?: OutputColorTransform.read(this.context) }
     private val cameraProfiles = RawCameraProfiles(this.context)
@@ -61,6 +62,74 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
     private var interactiveSourceId: String? = null
     private var interactiveSource: RawInteractiveSceneSample? = null
 
+
+    // Worker-owned. Sample the unchanged sensor grid once, before development.
+    // 640² RGB16 costs at most 2.35 MiB. Never use this grid for export or lens rows.
+    private class PreviewGrid(val id: String, val width: Int, val height: Int, val data: ShortArray)
+    private var previewGrid: PreviewGrid? = null
+
+    internal class PreviewRows(private val data: ShortArray, private val width: Int, val developed: Boolean) {
+        operator fun invoke(y: Int, dst: ShortArray) {
+            val offset = y * width * 3
+            data.copyInto(dst, 0, offset, offset + width * 3)
+        }
+    }
+
+    internal fun interactiveRows(raw: RawCameraLinear16Photo, width: Int, height: Int,
+                                 cancelled: () -> Boolean, settings: PostProcessSettings): PreviewRows? {
+        if (max(width, height) > 640) return null
+        val grid = previewGrid?.takeIf { it.id == raw.decodeId && it.width == width && it.height == height }
+            ?: run {
+                val data = ShortArray(width * height * 3)
+                val offsets = IntArray(width) { (it.toLong() * raw.width / width).toInt() * 3 }
+                val row = ShortArray(raw.width * 3)
+                for (y in 0 until height) {
+                    checkCancelled(cancelled)
+                    raw.readRows((y.toLong() * raw.height / height).toInt(), 1, row)
+                    var to = y * width * 3
+                    for (from in offsets) {
+                        data[to++] = row[from]
+                        data[to++] = row[from + 1]
+                        data[to++] = row[from + 2]
+                    }
+                }
+                PreviewGrid(raw.decodeId, width, height, data).also { previewGrid = it }
+            }
+        val scale = RawCameraNormalization.scale(raw.maximumAfterProcess, raw.rawBps) * raw.cameraLinearScale
+        val adjusted = accelerator?.develop(grid.data, settings, scale, cancelled)
+        return PreviewRows(adjusted ?: grid.data, width, adjusted != null)
+    }
+
+    // As with export, the plan is frozen on the caller. Workers see no file,
+    // mutable cache, GL context or grain state, only disjoint scan lines.
+    private fun parallelFilm(grid: PreviewRows, width: Int, height: Int, cancelled: () -> Boolean,
+                             apply: (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit): ShortArray {
+        val stride = width * 3
+        val result = ShortArray(stride * height)
+        val jobs = (0 until 4).map { part ->
+            java.util.concurrent.Callable {
+                val input = ShortArray(stride)
+                val normalized = ShortArray(stride)
+                val working = ShortArray(stride)
+                val encoded = ShortArray(stride)
+                for (y in part * height / 4 until (part+1) * height / 4) {
+                    checkCancelled(cancelled)
+                    grid(y, input)
+                    apply(input, normalized, working, encoded)
+                    encoded.copyInto(result, y * stride)
+                }
+            }
+        }
+        try {
+            for (task in previewWorkers.invokeAll(jobs)) task.get()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException()
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        }
+        return result
+    }
 
     fun supports(source: RawCameraLinear16Photo, film: FilmChoice?): Boolean {
         val camera = cameraProfiles.forModel(source.model, source.make) ?: return false
@@ -179,10 +248,13 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
         require(outWidth <= source.width && outHeight <= source.height)
         checkCancelled(cancelled)
         val prepareStarted = SystemClock.elapsedRealtime()
-        val transform = transform(source, film, intensity, cancelled, development, interactive)
+        val grid = if (interactive) interactiveRows(source, outWidth, outHeight, cancelled, development) else null
+        val transform = transform(source, film, intensity, cancelled, development, interactive, grid?.developed == true)
         val frameStarted = SystemClock.elapsedRealtime()
         val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
         try {
+            val parallel = if (grid != null && outWidth*outHeight >= 65536)
+                parallelFilm(grid,outWidth,outHeight,cancelled,transform) else null
             val sourceRow = ShortArray(source.width * 3)
             val sampled = ShortArray(outWidth * 3)
             val normalized = ShortArray(sampled.size)
@@ -199,17 +271,23 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
                 val rows = minOf(bandRows, outHeight - top)
                 for (dy in top until top + rows) {
                     checkCancelled(cancelled)
-                    val sourceY = (dy.toLong() * source.height / outHeight).toInt().coerceIn(0, source.height - 1)
-                    source.readRows(sourceY, 1, sourceRow)
-                    // Select the same nearest source samples before the pointwise film chain.
-                    for (dx in 0 until outWidth) {
-                        val from = sourceOffsets[dx]
-                        val to = dx * 3
-                        sampled[to] = sourceRow[from]
-                        sampled[to + 1] = sourceRow[from + 1]
-                        sampled[to + 2] = sourceRow[from + 2]
+                    if (parallel != null) {
+                        parallel.copyInto(encoded, 0, dy*encoded.size, (dy+1)*encoded.size)
+                    } else {
+                        if (grid != null) grid(dy, sampled) else {
+                            val sourceY = (dy.toLong() * source.height / outHeight).toInt().coerceIn(0, source.height - 1)
+                            source.readRows(sourceY, 1, sourceRow)
+                            // Select the same nearest source samples before the pointwise film chain.
+                            for (dx in 0 until outWidth) {
+                                val from = sourceOffsets[dx]
+                                val to = dx * 3
+                                sampled[to] = sourceRow[from]
+                                sampled[to + 1] = sourceRow[from + 1]
+                                sampled[to + 2] = sourceRow[from + 2]
+                            }
+                        }
+                        transform(sampled, normalized, working, encoded)
                     }
-                    transform(sampled, normalized, working, encoded)
                     for (i in encoded.indices) cmm[i] = encoded[i].toInt() / 32767f
                     beforeOutputCmm?.invoke(cmm, outWidth, dy)
                     cmm.copyInto(band, (dy - top) * outWidth * 3)
@@ -253,11 +331,16 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
     /** Prepare once per export, then reuse immutable parameters across its row batches.
      * Scene intent is resolved on the owner thread before the returned plan is used. */
     fun prepareRows(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int = 100,
-                    development: PostProcessSettings = PostProcessSettings(), cancelled: () -> Boolean): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
+                    development: PostProcessSettings = PostProcessSettings(), cancelled: () -> Boolean): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit =
+        prepareRows(source, film, intensity, development, cancelled, interactive = false)
+
+    internal fun prepareRows(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int,
+                             development: PostProcessSettings, cancelled: () -> Boolean,
+                             interactive: Boolean, developed: Boolean = false): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
         require(intensity in 0..200) { "强度必须在 0 到 200 之间" }
         require(supports(source, if (intensity == 0) null else film)) { "当前 RAW 机身或胶片尚未进入受控核心路径" }
         checkCancelled(cancelled)
-        val apply = transform(source, film, intensity, cancelled, development)
+        val apply = transform(source, film, intensity, cancelled, development, interactive, developed)
         return { input, normalized, working, encoded ->
             checkCancelled(cancelled)
             apply(input, normalized, working, encoded)
@@ -326,7 +409,8 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
             val scale = RawCameraNormalization.scale(source.maximumAfterProcess, source.rawBps) * source.cameraLinearScale
             val sampled = if (interactive) interactiveSourceFor(source.decodeId, source.width, source.height,
                 { y, row -> source.readRows(y, 1, row) }, cancelled).develop({ input, output ->
-                adjustment.applyScaledLinearRgb16ToQ15(input, output, scale)
+                accelerator?.develop(input, development, scale, cancelled)?.copyInto(output)
+                    ?: adjustment.applyScaledLinearRgb16ToQ15(input, output, scale)
             }, cancelled) else NativeScene.sample(source.width, source.height, adjustment,
                     scale, source::duplicateForStatistics, cancelled)
                     ?: RawColorIntentEstimator.meanDownsampleQ15(source.width, source.height, { y, normalized ->
@@ -352,8 +436,8 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
         return sampled
     }
 
-    private fun transform(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int, cancelled: () -> Boolean, development: PostProcessSettings, interactive: Boolean = false): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
-        if (intensity == 0 && film != null) return transform(source, null, 100, cancelled, development, interactive)
+    private fun transform(source: RawCameraLinear16Photo, film: FilmChoice?, intensity: Int, cancelled: () -> Boolean, development: PostProcessSettings, interactive: Boolean = false, developed: Boolean = false): (ShortArray, ShortArray, ShortArray, ShortArray) -> Unit {
+        if (intensity == 0 && film != null) return transform(source, null, 100, cancelled, development, interactive, developed)
         val camera = requireNotNull(cameraProfiles.forModel(source.model, source.make))
         val temperature = camera.whiteBalance.estimate(source.camMul).temperatureKelvin
         val adjustment = PostProcessTransform.cached(development)
@@ -378,7 +462,7 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
         }
         val sensorPass = SensorPass(sensor, nativeSensor)
         return { input, normalized, working, encoded ->
-            adjustment.applyScaledLinearRgb16ToQ15(input, normalized,
+            if (developed) input.copyInto(normalized) else adjustment.applyScaledLinearRgb16ToQ15(input, normalized,
                 RawCameraNormalization.scale(source.maximumAfterProcess, source.rawBps) * source.cameraLinearScale)
             sensorPass.render(normalized, working)
             when {
@@ -428,6 +512,9 @@ internal class RawRenderPipeline(context: Context, private val suppliedOutput: O
         }
 
     companion object {
+        private val previewWorkers = java.util.concurrent.ThreadPoolExecutor(
+            4, 4, 20, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()
+        ).apply { allowCoreThreadTimeOut(true) }
         private val RGB_IDS = setOf(
             "ColorModeArgentiqueKodakEIR", "ColorModeArgentiqueKodakHIE", "ColorModeCineTealAndPink",
         )

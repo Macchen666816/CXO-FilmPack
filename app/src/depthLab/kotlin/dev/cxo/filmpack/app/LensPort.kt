@@ -8,16 +8,69 @@ import java.util.concurrent.CancellationException
 import kotlin.math.*
 
 internal object LensPort : LensBridge {
+    @Volatile internal var forceGpuFailureForTest: Boolean = false
+    @Volatile internal var testGpuFailureHook: ((top: Int) -> Boolean)? = null
+
+    internal fun shouldInjectGpuFailureForTest(top: Int): Boolean =
+        forceGpuFailureForTest || testGpuFailureHook?.invoke(top) == true
+
     override fun preview(context: Context, source: Bitmap, input: LensInput, setting: LensRecipe,
                          cancelled: () -> Boolean): Bitmap =
-        DepthFrame.prepare(context,source,input,cancelled).use {
-            it.render(setting.x,setting.y,setting.aperture,Lens.valueOf(setting.profile),false)
+        preview(context, source, input, setting, quick = false, skipGrain = false, cancelled = cancelled)
+
+    override fun preview(context: Context, source: Bitmap, input: LensInput, setting: LensRecipe,
+                         quick: Boolean, skipGrain: Boolean, cancelled: () -> Boolean): Bitmap {
+        val clamped = setting.clamped()
+        if (!clamped.isActive) {
+            val rawUri = input.uri.takeIf {
+                it != android.net.Uri.EMPTY && (it.scheme == "file" || it.scheme == "content")
+            }
+            return input.engine.render(
+                source,
+                input.film,
+                {},
+                cancelled,
+                input.strength,
+                if (skipGrain) null else input.grain(),
+                rawUri,
+                input.post.copy(lens = null),
+                interactive = quick,
+            )
         }
+        return DepthFrame.prepare(context, source, input, quick, cancelled).use {
+            it.render(clamped, quick = quick, skipGrain = skipGrain)
+        }
+    }
 
     override fun rows(context: Context, bitmap: Bitmap, setting: LensRecipe,
                       w: Int, h: Int, exif: Int, rgb: Boolean, read: (Int,Int,ShortArray)->Unit,
-                      cancelled: () -> Boolean): LensRows =
-        StripeReader(DepthFrame.infer(context,bitmap,cancelled),setting,w,h,exif,rgb,read,cancelled)
+                      cancelled: () -> Boolean, sourceUri: android.net.Uri?): LensRows {
+        val clamped = setting.clamped()
+        if (!clamped.isActive) {
+            return object : LensRows {
+                override fun read(top: Int, count: Int, dst: ShortArray) = read(top, count, dst)
+                override fun close() {}
+            }
+        }
+        val depth = DepthFrame.inferWithFallback(
+            context = context,
+            original = bitmap,
+            sourceUri = sourceUri,
+            focusX = clamped.x,
+            focusY = clamped.y,
+            cancelled = cancelled,
+        )
+        return StripeReader(
+            Triple(depth.values, depth.width, depth.height),
+            clamped,
+            w,
+            h,
+            exif,
+            rgb,
+            read,
+            cancelled,
+        )
+    }
 }
 
 internal class StripeReader(
@@ -27,9 +80,11 @@ internal class StripeReader(
     private val z = depth.first
     private val zw = depth.second
     private val zh = depth.third
-    private val focus = Optics.focus(z,zw,zh,recipe.x,recipe.y)
-    private val lens = Lens.valueOf(recipe.profile)
-    private val radius = Optics.radius(w,h,recipe.aperture)
+    private val clampedRecipe = recipe.clamped()
+    private val focus = Optics.focus(z,zw,zh,clampedRecipe.x,clampedRecipe.y)
+    private val optics = Optics.resolve(clampedRecipe)
+    private val lens = optics.lens
+    private val radius = Optics.radius(w,h,clampedRecipe.aperture)
     // Tangential stretch reaches 1.42x before bilinear sampling.
     private val pad = ceil(radius*1.42f).toInt()+2
     private val rows = min(256, max(32,1_300_000/w))
@@ -39,6 +94,7 @@ internal class StripeReader(
     private val strip = ShortArray(w*rows*3)
     private val line = ShortArray(w*3)
     private var gpu: LensGpu? = null
+    private var cpuFallback = false
     private var start = -rows
     private val decode = if (!rgb) null else FloatArray(256) {
         val s = it/255f
@@ -67,16 +123,70 @@ internal class StripeReader(
                 floats.put(if(exif>=5) Optics.sample(z,zw,zh,b,a) else Optics.sample(z,zw,zh,a,b))
             }
         }
-        val existing=gpu
-        val device=existing ?: LensGpu.create(w,total,bytes).also { gpu=it }
-        device.render(focus,radius,lens,false,cancelled,top,h,pad,n,if(existing==null) null else bytes,exif) {
-            for (i in 0 until w*n) {
-                for(c in 0..2) {
-                    val code=it.get()
-                    strip[i*3+c]=encode?.get(code.toInt() and 65535) ?: code
+        var renderedOnGpu = false
+        if (!cpuFallback) {
+            try {
+                if (LensPort.shouldInjectGpuFailureForTest(top)) {
+                    error("Injected GPU stripe failure")
                 }
-                it.get()
+                val existing = gpu
+                val device = existing ?: LensGpu.create(w, total, bytes).also { gpu = it }
+                device.render(
+                    focus,
+                    radius,
+                    lens,
+                    false,
+                    cancelled,
+                    top,
+                    h,
+                    pad,
+                    n,
+                    if (existing == null) null else bytes,
+                    exif,
+                    optics,
+                ) {
+                    for (i in 0 until w * n) {
+                        for (c in 0..2) {
+                            val code = it.get()
+                            strip[i * 3 + c] = encode?.get(code.toInt() and 65535) ?: code
+                        }
+                        it.get()
+                    }
+                }
+                renderedOnGpu = true
+            } catch (t: Throwable) {
+                ExperimentalDiagnostic.rethrowIfCancellation(t)
+                ExperimentalDiagnostic.emit(
+                    ExperimentalDiagnosticItem(
+                        code = DiagnosticCodes.GPU_COMPUTE_FAILED,
+                        stage = "bokeh",
+                        severity = DiagnosticSeverity.WARNING,
+                        userMessage = "OpenGL ES 3.1 计算不可用，全尺寸虚化已切换 CPU 兼容路径",
+                        detail = ExperimentalDiagnostic.describeError(t),
+                    ),
+                    cause = t,
+                )
+                runCatching { gpu?.close() }
+                gpu = null
+                cpuFallback = true
             }
+        }
+        if (!renderedOnGpu) {
+            DepthFrame.renderCpuBokehStrip(
+                floats = floats,
+                w = w,
+                h = h,
+                top = top,
+                pad = pad,
+                n = n,
+                focusDepth = focus,
+                maxRadius = radius,
+                optics = optics,
+                exif = exif,
+                encode = encode,
+                strip = strip,
+                cancelled = cancelled,
+            )
         }
         start=top
     }
@@ -89,5 +199,8 @@ internal class StripeReader(
             y+=n
         }
     }
-    override fun close() { gpu?.close() }
+    override fun close() {
+        runCatching { gpu?.close() }
+        gpu = null
+    }
 }

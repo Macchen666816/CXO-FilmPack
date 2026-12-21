@@ -39,6 +39,9 @@ internal object NativeRawBridge {
     /** Apple three-channel Linear DNG, developed with its embedded profile; null for other RAWs. */
     external fun decodeAppleProRaw(inputPath: String, outputPath: String, cancellation: RawCancellationProbe): String?
 
+    /** Project Indigo / Adobe-profiled non-Apple three-channel Linear DNG; null for other RAWs. */
+    external fun decodeIndigoLinearDng(inputPath: String, outputPath: String, cancellation: RawCancellationProbe): String?
+
     /** Metadata-only RAW probe for TIFF streams whose provider lost name/MIME. */
     external fun probeRaw(inputPath: String, cancellation: RawCancellationProbe): Boolean
 }
@@ -171,7 +174,10 @@ internal class RawSrgb16Photo private constructor(
             require(expected <= MAX_RGB_BYTES) { "RAW RGB16 cache exceeds 360MB limit" }
             require(rgbFile.isFile && rgbFile.length() == expected) { "RAW RGB16 cache is incomplete" }
             val domain = metadata.optString("colorDomain", "srgb_encoded")
-            require(domain == "srgb_encoded" || domain == "prophoto_linear_q15") { "Unsupported RGB16 cache domain" }
+            val allowIndigoDomain = domain == "indigo_linear_srgb" && ExperimentalLab.isAvailable
+            require(domain == "srgb_encoded" || domain == "prophoto_linear_q15" || allowIndigoDomain) {
+                "Unsupported RGB16 cache domain"
+            }
             return RawSrgb16Photo(rgbFile, width, height, orientation, metadata.optString("model"), rawBps, domain, metadata)
         }
     }
@@ -345,6 +351,40 @@ internal class RawPhotoStore(context: Context) : Closeable {
             inputFile.delete(); stagedUri = null
             currentUri = key; currentMetadata = metadata
             Log.i("CXOPerf", "Apple-ProRAW decoded ${photo.width}x${photo.height} embeddedProfile=true")
+            return photo
+        } catch (failure: Throwable) {
+            clearCurrent(deleteFiles = true)
+            throw failure
+        }
+    }
+
+    /** Project Indigo / Adobe-profiled Linear DNG route (experimental depthLab only; 100% no-op in stable). */
+    @Synchronized
+    fun openIndigoLinearDng(uri: Uri, cancelled: () -> Boolean = { false }): RawSrgb16Photo? {
+        if (!ExperimentalLab.isAvailable) return null
+        check(!closed) { "RAW photo store is closed" }
+        checkCancelled(cancelled)
+        val key = uri.toString()
+        if (key == currentUri && rgbFile.isFile) {
+            return if (currentMetadata?.optString("colorDomain") == "indigo_linear_srgb")
+                RawSrgb16Photo.open(rgbFile, currentMetadata!!) else null
+        }
+        val probe = RawCancellationProbe(cancelled)
+        try {
+            if (stagedUri != key || !inputFile.isFile) {
+                clearCurrent(deleteFiles = true)
+                if (!stageRawSource(uri, probe)) return null
+                stagedUri = key
+            }
+            val output = NativeRawBridge.decodeIndigoLinearDng(inputFile.absolutePath, rgbFile.absolutePath, probe)
+                ?: return null
+            checkCancelled(cancelled)
+            val metadata = JSONObject(output).put("decodeId", UUID.randomUUID().toString())
+            val photo = RawSrgb16Photo.open(rgbFile, metadata)
+            metadataFile.writeText(metadata.toString())
+            inputFile.delete(); stagedUri = null
+            currentUri = key; currentMetadata = metadata
+            Log.i("CXOPerf", "Indigo-LinearDNG decoded ${photo.width}x${photo.height} isIndigo=${metadata.optBoolean("isIndigo")}")
             return photo
         } catch (failure: Throwable) {
             clearCurrent(deleteFiles = true)
@@ -529,4 +569,13 @@ internal class RawPhotoStore(context: Context) : Closeable {
         private const val MAX_INPUT_BYTES = 256L * 1024L * 1024L
         private const val MIN_FREE_BYTES = 1L * 1024L * 1024L * 1024L
     }
+}
+
+
+/** The Indigo decoder stores scene-linear sRGB. Encode only at the SDR handoff. */
+internal fun encodeIndigoLinearU16(linear: Float): Short {
+    val value = linear.coerceIn(0f, 1f)
+    val encoded = if (value <= 0.0031308f) 12.92 * value
+    else 1.055 * Math.pow(value.toDouble(), 1.0 / 2.4) - 0.055
+    return kotlin.math.round(encoded * 65535.0).toInt().toShort()
 }

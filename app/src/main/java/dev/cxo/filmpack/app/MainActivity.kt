@@ -48,6 +48,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 
 /** Dark photo workbench; all photo processing stays on its existing serial worker. */
 class MainActivity : ComponentActivity() {
@@ -56,11 +57,15 @@ class MainActivity : ComponentActivity() {
     private val previewGeneration = AtomicInteger()
     private val previewBarrier = AtomicInteger()
     private val previewBaseCache = PreviewBaseCache() // worker-owned
-    private data class PreviewKey(val image: Int, val film: String, val intensity: Int, val grain: GrainSettings, val development: PostProcessSettings, val lens: LensRecipe?)
-    private data class PreviewRequest(val generation: Int, val barrier: Int, val key: PreviewKey,
+    private data class PreviewRequest(val generation: Int, val barrier: Int, val key: PreviewBaseCache.PreviewKey,
         val source: Bitmap, val film: FilmChoice, val uri: Uri?, val metadata: PhotoGrainPreview?,
         val post: PostEditingSettings, val interactive: Boolean, val preciseAfter: Boolean = false,
         val queuedAt: Long = SystemClock.elapsedRealtime())
+    private val previewScheduleHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val diskPreviews by lazy { DiskPreviewCache(applicationContext) }
+    private val previewIO = Executors.newSingleThreadExecutor()
+    private var cacheDialog: AlertDialog? = null
+    private var pendingSettledPreviewRunnable: Runnable? = null
     private var pendingPreview: PreviewRequest? = null
     private var previewTaskRunning = false
     private var previewInteraction = false
@@ -92,6 +97,7 @@ class MainActivity : ComponentActivity() {
         org.json.JSONObject(assets.open("film-descriptions-zh.json").bufferedReader().use { it.readText() })
     }
     private var grainDialog: AlertDialog? = null
+    private var grainBeforeDialog: GrainSettings? = null
     private var grainStore: GrainPackStore? = null // Used only on the single worker.
     private var grainIdentifiers: List<String> = emptyList()
     private var grainSettings = GrainSettings()
@@ -107,6 +113,35 @@ class MainActivity : ComponentActivity() {
     private lateinit var filmModuleButton: CatalogGlassButton
     private lateinit var grainModuleButton: CatalogGlassButton
     private lateinit var postModuleButton: CatalogGlassButton
+    private var bokehModuleButton: CatalogGlassButton? = null
+    private var portraitModuleButton: CatalogGlassButton? = null
+    private var compositionModuleButton: CatalogGlassButton? = null
+    private var aiModuleButton: CatalogGlassButton? = null
+    private var bokehModuleView: View? = null
+    private var portraitModuleView: View? = null
+    private var compositionModuleView: View? = null
+    private var aiModuleView: View? = null
+    private var refreshBokehUi: (() -> Unit)? = null
+    private var refreshPortraitUi: (() -> Unit)? = null
+    private var refreshCompositionUi: (() -> Unit)? = null
+    private var refreshAiUi: (() -> Unit)? = null
+    private var diagnosticBanner: TextView? = null
+    private var canvasOverlayView: View? = null
+    private var focusLoupeContainer: FrameLayout? = null
+    private var focusLoupeImage: ImageView? = null
+    private var hideLoupeRunnable: Runnable? = null
+    private var compositionOverlayView: View? = null
+    private var compositionSheetHost: FrameLayout? = null
+    private var compositionSheetView: View? = null
+    private var inCompositionMode = false
+    private var compositionPreEdit: PerspectiveConfig? = null
+    private var cachedPerspectivePose: PerspectivePose? = null
+    private var portraitSection = PortraitSectionTab.BLEMISH
+    private var blemishBrushActive = false
+    private var blemishBrushSize = BlemishSpotBrushSize.MEDIUM
+    private var pendingExportWatermark = WatermarkOptions()
+    private var pendingExportContactSheet = ContactSheetOptions()
+    private var pendingContactSheetMode = false
     private var editorStatusOverlay: LinearLayout? = null
     private var startupFailure: String? = null
     private var filmstripVisible = false
@@ -244,6 +279,7 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 when {
                     exporting -> return
+                    inCompositionMode -> exitCompositionMode(commit = false)
                     inEditor -> showLibrary()
                     multiSelectMode -> exitMultiSelect()
                     else -> {
@@ -565,6 +601,9 @@ class MainActivity : ComponentActivity() {
             onSwipePhoto = { delta -> switchAdjacentPhoto(delta) }
         }
         preview.addView(photo,FrameLayout.LayoutParams(-1,-1))
+        if (ExperimentalLab.isAvailable) {
+            setupExperimentalPreviewOverlays(preview)
+        }
         if (DepthLab.enabled) {
             depthButton = label("虚化", 15f, EditorPalette.accent).apply {
                 tag = "depth_lab"
@@ -760,16 +799,17 @@ class MainActivity : ComponentActivity() {
                 },
                 onResetAll = {
                     if(!exporting && !choosingDestination && !importingPack) {
-                        postSettings=PostEditingSettings();postSettings.save(preferences)
+                        postSettings = postSettings.copy(development = PostProcessSettings(), edge = EdgeDefectSettings())
+                        postSettings.save(preferences)
                         persistActiveRecipe(true);postPanel?.refresh();updateControls()
                         if(original!=null)renderPreview()
                     }
                 },
             ) { next, tracking ->
                 if(!exporting && !choosingDestination && !importingPack) {
-                    postSettings=next.copy(lens=postSettings.lens)
+                    postSettings = next.copy(lens = postSettings.lens, experimental = postSettings.experimental)
                     if(!tracking) {
-                        next.save(preferences)
+                        postSettings.save(preferences)
                         persistActiveRecipe(true)
                     }
                     if(original!=null)renderPreview(tracking)
@@ -782,17 +822,60 @@ class MainActivity : ComponentActivity() {
         val controls=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;tag="editor_tools";clipChildren=false;clipToPadding=false
             addView(filmControls);addView(grainControls);addView(postControls)
+            if (ExperimentalLab.isAvailable) {
+                bokehModuleView = buildBokehModuleView().also { addView(it) }
+                portraitModuleView = buildPortraitModuleView().also { addView(it) }
+                compositionModuleView = buildCompositionModuleView().also { addView(it) }
+                aiModuleView = buildAiModuleView().also { addView(it) }
+            }
         }
-        val moduleTabBar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(2), dp(8), dp(4))
-            clipChildren = false; clipToPadding = false
-            filmModuleButton = button("胶片", "module_film") { onEditorTabClicked(0) }.apply { textSize = 12.5f }
-            grainModuleButton = button("颗粒", "module_grain") { onEditorTabClicked(1) }.apply { textSize = 12.5f }
-            postModuleButton = button("后处理", "module_post") { onEditorTabClicked(2) }.apply { textSize = 12.5f }
-            addView(filmModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
-            addView(grainModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
-            addView(postModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f))
+        val moduleTabBar: View = if (ExperimentalLab.isAvailable) {
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(2), dp(8), dp(4))
+                clipChildren = false; clipToPadding = false
+            }
+            filmModuleButton = button("胶片", "module_film") { onEditorTabClicked(0) }.apply { textSize = 12f }
+            grainModuleButton = button("颗粒", "module_grain") { onEditorTabClicked(1) }.apply { textSize = 12f }
+            postModuleButton = button("后处理", "module_post") { onEditorTabClicked(2) }.apply { textSize = 12f }
+            val bokehBtn = button("虚化", "module_bokeh") { onEditorTabClicked(3) }.apply { textSize = 12f }
+            val portraitBtn = button("人像", "module_portrait") { onEditorTabClicked(4) }.apply { textSize = 12f }
+            val compBtn = button("构图", "module_composition") { onEditorTabClicked(5) }.apply { textSize = 12f }
+            val aiBtn = button("AI", "module_ai") { onEditorTabClicked(6) }.apply { textSize = 12f }
+            bokehModuleButton = bokehBtn
+            portraitModuleButton = portraitBtn
+            compositionModuleButton = compBtn
+            aiModuleButton = aiBtn
+            listOf(filmModuleButton, grainModuleButton, postModuleButton, bokehBtn, portraitBtn, compBtn, aiBtn).forEach { btn ->
+                btn.compactLabel = true
+                // Reserve the selected label up front so switching tabs never shifts the row.
+                val paint = android.text.TextPaint().apply {
+                    textSize = android.util.TypedValue.applyDimension(
+                        android.util.TypedValue.COMPLEX_UNIT_SP, btn.textSize, resources.displayMetrics
+                    )
+                    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                }
+                val labelWidth = kotlin.math.ceil(paint.measureText("● ${btn.text}")).toInt()
+                val tabWidth = maxOf(dp(76), ((labelWidth + dp(32)) * 12 + 10) / 11)
+                row.addView(btn, LinearLayout.LayoutParams(tabWidth, dp(50)).apply { marginEnd = dp(4) })
+            }
+            HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                clipChildren = false; clipToPadding = false
+                addView(row, FrameLayout.LayoutParams(-2, dp(56)))
+            }
+        } else {
+            LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(2), dp(8), dp(4))
+                clipChildren = false; clipToPadding = false
+                filmModuleButton = button("胶片", "module_film") { onEditorTabClicked(0) }.apply { textSize = 12.5f }
+                grainModuleButton = button("颗粒", "module_grain") { onEditorTabClicked(1) }.apply { textSize = 12.5f }
+                postModuleButton = button("后处理", "module_post") { onEditorTabClicked(2) }.apply { textSize = 12.5f }
+                addView(filmModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
+                addView(grainModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(4) })
+                addView(postModuleButton, LinearLayout.LayoutParams(0, dp(50), 1f))
+            }
         }
         switchEditorModule(editorModule)
         val dockScroll=SliderAxisScrollView(this).apply {
@@ -891,6 +974,13 @@ class MainActivity : ComponentActivity() {
 
         container.addView(libraryContainer, FrameLayout.LayoutParams(-1, -1))
         container.addView(editorContainer, FrameLayout.LayoutParams(-1, -1))
+        if (ExperimentalLab.isAvailable) {
+            compositionSheetHost = FrameLayout(this).apply {
+                visibility = View.GONE
+                elevation = dp(18).toFloat()
+            }
+            container.addView(compositionSheetHost, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
         setContentView(catalogWindow(this, glassEnvironment, container))
         container.requestApplyInsets()
         updateScreenVisibility()
@@ -909,12 +999,30 @@ class MainActivity : ComponentActivity() {
 
     private fun switchEditorModule(module:Int) {
         editorModule=module
+        if (module == 0) filmScroll.post { requestFilmThumbnails() } else thumbnailViewport.incrementAndGet()
         filmModuleView?.visibility=if(module==0)View.VISIBLE else View.GONE
         grainModuleView?.visibility=if(module==1)View.VISIBLE else View.GONE
         postModuleView?.visibility=if(module==2)View.VISIBLE else View.GONE
+        bokehModuleView?.visibility=if(module==3)View.VISIBLE else View.GONE
+        portraitModuleView?.visibility=if(module==4)View.VISIBLE else View.GONE
+        compositionModuleView?.visibility=if(module==5)View.VISIBLE else View.GONE
+        aiModuleView?.visibility=if(module==6)View.VISIBLE else View.GONE
         filmModuleButton.text=if(module==0)"● 胶片" else "胶片"
         grainModuleButton.text=if(module==1)"● 颗粒" else "颗粒"
         postModuleButton.text=if(module==2)"● 后处理" else "后处理"
+        bokehModuleButton?.text=if(module==3)"● 虚化" else "虚化"
+        portraitModuleButton?.text=if(module==4)"● 人像" else "人像"
+        compositionModuleButton?.text=if(module==5)"● 构图" else "构图"
+        aiModuleButton?.text=if(module==6)"● AI" else "AI"
+        if (ExperimentalLab.isAvailable) {
+            when (module) {
+                3 -> refreshBokehUi?.invoke()
+                4 -> refreshPortraitUi?.invoke()
+                5 -> refreshCompositionUi?.invoke()
+                6 -> refreshAiUi?.invoke()
+            }
+            syncCanvasOverlayState()
+        }
         updateHistogramVisibility()
         editorDrawer?.post {if(editorDrawerExpanded)setEditorDrawerExpanded(true)}
     }
@@ -1066,10 +1174,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun warmPreviewIfIdle() {
+        val engine = processor ?: return
+        val image = imageGeneration.get()
+        val ticket = previewGeneration.get()
+        if (destroyed || !inEditor || loading || rendering || exporting) return
+        worker.execute {
+            engine.previewDevelopment.warmUp {
+                destroyed || imageGeneration.get() != image || previewGeneration.get() != ticket
+            }
+        }
+    }
+
     /** All films are browsable, but numerical thumbnails are rendered only near the viewport.
      * One batch on the existing serial worker; newer edits/exports preempt it. No grain. */
     private fun requestFilmThumbnails() {
-        if(destroyed || !::filmScroll.isInitialized)return
+        if(destroyed || !::filmScroll.isInitialized || editorModule != 0 || !inEditor)return
         val left=filmScroll.scrollX-dp(108)
         val right=filmScroll.scrollX+filmScroll.width+dp(108)
         val wanted=filmCards.filterValues {it.right>left && it.left<right}.keys.toList()
@@ -1171,6 +1291,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyRecipeToEditorState(recipe: PhotoRecipe) {
+        if (ExperimentalLab.isAvailable && inCompositionMode) {
+            exitCompositionMode(commit = false, persist = false)
+        }
         selectedFilm = filmForToken(recipe.filmToken)
         applyingIntensity = true
         intensity = recipe.intensity.coerceIn(0, 200)
@@ -1179,11 +1302,23 @@ class MainActivity : ComponentActivity() {
         grainSettings = recipe.grain
         postSettings = recipe.post
         postPanel?.refresh()
+        if (ExperimentalLab.isAvailable) {
+            cachedPerspectivePose = null
+            refreshBokehUi?.invoke()
+            refreshPortraitUi?.invoke()
+            refreshCompositionUi?.invoke()
+            refreshAiUi?.invoke()
+            syncCanvasOverlayState()
+        }
         updateControls()
     }
 
     internal fun commitLens(value: LensRecipe?) {
         postSettings = postSettings.copy(lens=value)
+        if (ExperimentalLab.isAvailable) {
+            refreshBokehUi?.invoke()
+            syncCanvasOverlayState()
+        }
         persistActiveRecipe()
         renderPreview()
     }
@@ -1201,7 +1336,7 @@ class MainActivity : ComponentActivity() {
         if (index < 0) return true
         val existing = libraryPhotos[index]
         libraryPhotos[index] = existing.copy(
-            recipe = currentRecipe(),
+            recipe = currentRecipe().copy(grain = grainBeforeDialog ?: grainSettings),
             edited = existing.edited || markEdited,
         )
         val saved = saveLibrary()
@@ -1457,6 +1592,8 @@ class MainActivity : ComponentActivity() {
     private fun removeSelectedFromLibrary() {
         if (selectedPhotoIds.isEmpty()) return
         val toRemove = selectedPhotoIds.toSet()
+        val removed = libraryPhotos.filter { it.id in toRemove }.map { it.uri }
+        previewIO.execute { removed.forEach { diskPreviews.remove(it) } }
         libraryPhotos.removeAll { it.id in toRemove }
         for (id in toRemove) {
             libraryThumbs.remove(id)?.recycle()
@@ -1483,17 +1620,29 @@ class MainActivity : ComponentActivity() {
         showExportOptions(sampleFilm, batch = true)
     }
 
-    private fun loadPhotoInternal(uri: Uri) {
+    private fun loadPhotoInternal(uri: Uri, prepareGrain: Boolean = false) {
         val engine = processor ?: return
+        // Changing the preview grid is not a new library selection. Keep the
+        // current (possibly uncommitted) recipe and the already decoded RAW.
+        val sameSource = prepareGrain && uri == sourceUri && original != null
         val generation = imageGeneration.incrementAndGet()
         previewGeneration.incrementAndGet()
         previewBarrier.incrementAndGet();pendingPreview=null;previewInteraction=false
+        cancelDebouncedPreview()
+        if (ExperimentalLab.isAvailable) {
+            cachedPerspectivePose = null
+            diagnosticBanner?.text = ""
+            diagnosticBanner?.visibility = View.GONE
+            if (inCompositionMode) exitCompositionMode(commit = false)
+        }
         thumbnailCache.clear();thumbnailUnavailable.clear();thumbnailViewport.incrementAndGet();filmCards.values.forEach {it.thumbnail.setImageDrawable(null)}
         photo.resetZoom()
         sourceUri = uri
         original = null
         rendered = null
         grainPreview = null
+        val recipe = currentRecipe()
+        precisePreviewReady = false
         val useGrain = grainSettings.enabled
         showOriginal = false
         loading = true
@@ -1505,8 +1654,21 @@ class MainActivity : ComponentActivity() {
             try {
                 val cancelled = { destroyed || generation != imageGeneration.get() }
                 previewBaseCache.close()
-                engine.beginImport()
-                val metadata = if (useGrain) engine.decodeGrainPreview(uri,cancelled=cancelled) else null
+                if (!sameSource) engine.beginImport()
+                if (cancelled()) return@execute
+                val cached = diskPreviews.read(uri, recipe)
+                if (cached != null) runOnUiThread {
+                    if (!cancelled() && recipe == currentRecipe() && !inCompositionMode) {
+                        rendered = cached
+                        updatePhoto()
+                        status.text = "已恢复预览 · 正在读取原片…"
+                    } else cached.recycle()
+                }
+                val metadata = when {
+                    !useGrain -> null
+                    sameSource -> engine.grainPreviewForCurrentSource(uri, cancelled)
+                    else -> engine.decodeGrainPreview(uri, cancelled=cancelled)
+                }
                 val decoded = metadata?.bitmap ?: engine.decodePreview(uri,cancelled=cancelled)
                 runOnUiThread {
                     if (!destroyed && generation == imageGeneration.get()) {
@@ -1514,13 +1676,26 @@ class MainActivity : ComponentActivity() {
                         grainPreview = metadata
                         loading = false
                         updatePhoto()
-                        renderPreview()
+                        if (ExperimentalLab.isAvailable) {
+                            refreshAiUi?.invoke()
+                            refreshCompositionUi?.invoke()
+                            syncCanvasOverlayState()
+                        }
+                        if (cached != null && rendered === cached && recipe == currentRecipe() && !inCompositionMode) {
+                            precisePreviewReady = true
+                            status.text = "已恢复预览"
+                            updateControls()
+                            warmPreviewIfIdle()
+                            requestFilmThumbnails()
+                        } else renderPreview()
                     } else decoded.recycle()
                 }
             } catch (failure: Exception) {
                 runOnUiThread {
                     if (!destroyed && generation == imageGeneration.get()) {
                         loading = false
+                        rendered = null
+                        updatePhoto()
                         if (!useGrain) sourceUri = null
                         status.text = if (useGrain) "无法生成颗粒预览：${failure.message}。可关闭颗粒后重试。"
                             else "无法读取照片：${failure.message ?: "请检查访问权限或照片格式"}"
@@ -1531,27 +1706,81 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun cancelDebouncedPreview() {
+        pendingSettledPreviewRunnable?.let { previewScheduleHandler.removeCallbacks(it) }
+        pendingSettledPreviewRunnable = null
+    }
+
     private fun renderPreview(interactive: Boolean = false) {
         val source = original ?: return
         val film = selectedFilm ?: return
         if(processor==null || destroyed || exporting || choosingDestination || importingPack)return
+        cancelDebouncedPreview()
+        // A toggle or Apply may arrive while an ordinary decode is still in flight.
+        // Never enqueue either pass without the geometry for its current source.
+        if (grainSettings.enabled && grainPreview == null) {
+            if (!loading) sourceUri?.let { loadPhotoInternal(it, prepareGrain = true) }
+            return
+        }
+        // Submit immediately. The worker owns one in-flight frame and the UI
+        // replaces its single pending request as more slider values arrive.
+        if (interactive) {
+            val settle = Runnable {
+                pendingSettledPreviewRunnable = null
+                if (!destroyed && original === source && selectedFilm == film) renderPreview()
+            }
+            pendingSettledPreviewRunnable = settle
+            previewScheduleHandler.postDelayed(settle, 350L)
+        }
+        enqueuePreviewPass(source, film, interactivePass = interactive)
+    }
+
+    private fun enqueuePreviewPass(source: Bitmap, film: FilmChoice, interactivePass: Boolean) {
         val generation=previewGeneration.incrementAndGet()
         // A quick tap/release should still show the latest small frame before
         // full-source statistics finish. Export remains locked until the exact follow-up.
         // Grain can require a 4 MP native grid. Give taps and film switches the
         // same quick feedback as slider release, then restore exact coordinates.
-        val preciseAfter = !interactive && (previewInteraction ||
+        val preciseAfter = !interactivePass && (previewInteraction ||
             (grainSettings.enabled && maxOf(source.width, source.height) > 640))
-        if(!interactive || !previewInteraction)previewBarrier.incrementAndGet()
-        previewInteraction=interactive
-        pendingPreview=PreviewRequest(generation,previewBarrier.get(),
-            PreviewKey(imageGeneration.get(),film.id,intensity,grainSettings,postSettings.development,postSettings.lens),source,film,sourceUri,grainPreview,postSettings,interactive || preciseAfter,preciseAfter)
+        // Let the active quick frame reach the screen on release. An exact
+        // request still supersedes a running exact render.
+        if (!previewInteraction) previewBarrier.incrementAndGet()
+        previewInteraction=interactivePass
+        val exp = postSettings.experimental
+        val previewPerspective = if (inCompositionMode) {
+            exp.perspective.copy(aspect = PerspectiveAspect.FREE, zoom = 1f, panX = 0f, panY = 0f, cropBox = null)
+        } else {
+            exp.perspective
+        }
+        val previewPost = if (inCompositionMode) {
+            postSettings.copy(experimental = exp.copy(perspective = previewPerspective))
+        } else {
+            postSettings
+        }
+        val cacheKey = PreviewBaseCache.PreviewKey(
+            image = imageGeneration.get(),
+            film = film.id,
+            intensity = intensity,
+            grain = grainSettings,
+            development = postSettings.development,
+            lens = postSettings.lens,
+            denoise = exp.denoise,
+            perspective = previewPerspective,
+            portrait = exp.portrait,
+            indigoColorMode = exp.indigoColorMode,
+        )
+        pendingPreview=PreviewRequest(generation,previewBarrier.get(),cacheKey,source,film,sourceUri,grainPreview,previewPost,interactivePass || preciseAfter,preciseAfter)
         val wasRendering=rendering
         rendering=true;showOriginal=false;precisePreviewReady=false
         photo.cancelComparison();photo.comparisonEnabled=false
-        status.text=if(interactive) "实时预览 · 调整中…" else "正在生成精细预览…"
-        if(!wasRendering)updateControls()
+        status.text=if(interactivePass) "实时预览 · 调整中…" else "正在生成精细预览…"
         startPreviewTask()
+        if (!wasRendering) {
+            exportButton.isEnabled = false
+            depthButton?.isEnabled = false
+            updateBusyIndicators(locked = false)
+        }
     }
 
     private fun startPreviewTask() {
@@ -1578,14 +1807,22 @@ class MainActivity : ComponentActivity() {
                             else store.prepare(grainRequest)
                         } else null
                         engine.render(input,request.film,{},cancelled,intensity=request.key.intensity,grain=layer,rawUri=request.uri,
-                            post=PostEditingSettings(development=request.key.development,lens=request.key.lens), interactive=request.interactive)
+                            post=request.post.copy(edge=EdgeDefectSettings()), interactive=request.interactive)
                     },edit={ owned -> applyPostEditing(applicationContext,owned,request.post,cancelled) })
             } catch(error:Exception) {failure=error}
+            catch (_: OutOfMemoryError) {
+                previewBaseCache.close()
+                failure = IllegalStateException("内存不足，请关闭部分效果后重试")
+            }
             val completed=result;val error=failure
             val finished=SystemClock.elapsedRealtime()
+            val recentDiags = if (ExperimentalLab.isAvailable) ExperimentalLab.facade.takeRecentDiagnostics() else emptyList()
             runOnUiThread {
                 previewTaskRunning=false
                 if(!cancelled()) {
+                    if (ExperimentalLab.isAvailable && recentDiags.isNotEmpty()) {
+                        showDiagnosticBanner(recentDiags)
+                    }
                     if(completed!=null) {
                         if (request.preciseAfter && pendingPreview == null && request.generation == previewGeneration.get()) {
                             pendingPreview = request.copy(interactive = false, preciseAfter = false, queuedAt = SystemClock.elapsedRealtime())
@@ -1596,17 +1833,29 @@ class MainActivity : ComponentActivity() {
                         status.text=if(request.interactive) "实时预览 · ${SystemClock.elapsedRealtime()-started} 毫秒"
                             else "预览已就绪 · ${formatSeconds(SystemClock.elapsedRealtime()-started)} 秒"
                         updatePhoto()
+                        if (precisePreviewReady && !inCompositionMode && recentDiags.isEmpty() &&
+                            request.uri != null && request.generation == previewGeneration.get()) {
+                            val recipe = PhotoRecipe(request.film.token, request.key.intensity, request.key.grain, request.post)
+                            previewIO.execute { diskPreviews.write(request.uri, recipe, completed) }
+                        }
                         val previewLogTag = "CXOPreview"
                         if (android.util.Log.isLoggable(previewLogTag, android.util.Log.DEBUG)) {
                             android.util.Log.d(previewLogTag, "interactive=${request.interactive} queueMs=${started-request.queuedAt} " +
                                 "workerMs=${finished-started} uiSubmitMs=${SystemClock.elapsedRealtime()-finished}")
                         }
                     } else {
+                        if (request.preciseAfter && pendingPreview == null) {
+                            pendingPreview = request.copy(interactive = false, preciseAfter = false, queuedAt = SystemClock.elapsedRealtime())
+                        }
                         rendering=pendingPreview!=null
+                        if(error !is CancellationException) android.util.Log.w("CXOPreview", "interactive=${request.interactive}", error)
                         status.text=if(error is CancellationException) "已取消" else "预览生成失败：${error?.message ?: "请重试"}"
                     }
                     if(!request.interactive || error!=null)updateControls()
-                    if(!rendering)requestFilmThumbnails()
+                    if (!rendering) {
+                        if (precisePreviewReady) warmPreviewIfIdle()
+                        requestFilmThumbnails()
+                    }
                 } else completed?.recycle()
                 startPreviewTask()
             }
@@ -1905,6 +2154,33 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showPreviewCacheSettings() {
+        val sizes = longArrayOf(0, 256, 512, 1024, 2048, 4096)
+        val labels = arrayOf("关闭并清空", "256 MB", "512 MB", "1 GB", "2 GB", "4 GB")
+        previewIO.execute {
+            val used = diskPreviews.sizeBytes()
+            val index = sizes.indexOf(diskPreviews.limitBytes shr 20)
+            runOnUiThread {
+                if (destroyed || isFinishing) return@runOnUiThread
+                cacheDialog?.dismiss()
+                cacheDialog = AlertDialog.Builder(this)
+                    .setTitle("预览缓存 · 已用 ${used shr 20} MB")
+                    .setSingleChoiceItems(labels, index) { dialog, which ->
+                        previewIO.execute { diskPreviews.limitBytes = sizes[which] shl 20 }
+                        dialog.dismiss()
+                    }
+                    .setNeutralButton("清空缓存") { _, _ ->
+                        previewIO.execute {
+                            diskPreviews.clear()
+                            runOnUiThread { if (!destroyed) showPreviewCacheSettings() }
+                        }
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        }
+    }
+
     private fun showRecipeMenuSheet() {
         if (destroyed || exporting || choosingDestination || importingPack) return
         recipeMenuDialog?.dismiss()
@@ -1936,8 +2212,8 @@ class MainActivity : ComponentActivity() {
             val merged = copiedMask.apply(clip, currentRecipe())
             applyRecipeToEditorState(merged)
             val saved = persistActiveRecipe(true)
-            if (grainSettings.enabled && grainPreview == null) sourceUri?.let(::loadPhotoInternal)
-            else if (original != null) renderPreview()
+            if (original != null) renderPreview()
+            else if (!loading) sourceUri?.let { loadPhotoInternal(it) }
             if (saved) Toast.makeText(this, "已粘贴设置", Toast.LENGTH_SHORT).show()
         }.apply {
             icon(this, "paste"); isEnabled = copiedRecipe != null
@@ -1983,6 +2259,10 @@ class MainActivity : ComponentActivity() {
         listBody.addView(copyBtn, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(4) })
         listBody.addView(pasteBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
         listBody.addView(syncAllBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
+        listBody.addView(button("预览缓存设置", "recipe_preview_cache", env) {
+            recipeMenuDialog?.dismiss()
+            showPreviewCacheSettings()
+        }, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
         listBody.addView(histToggle, LinearLayout.LayoutParams(-1, dp(58)).apply { bottomMargin = dp(4) })
         listBody.addView(resetBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
         listBody.addView(importMoreBtn, LinearLayout.LayoutParams(-1, dp(52)).apply { bottomMargin = dp(4) })
@@ -2032,19 +2312,75 @@ class MainActivity : ComponentActivity() {
             isChecked = copiedMask.includeGrain; tag = "mask_grain"
         }
         val postToggle = CatalogGlassToggle(this, env).apply {
-            val group = if (DepthLab.enabled) "调色、虚化与边框" else "调色与边框"
-            text = group + if (source.post.isIdentity && source.post.lens == null) "（默认）" else "（已调整）"
+            val group = if (DepthLab.enabled) "调色与边框" else "调色与边框"
+            text = group + if (source.post.isIdentity) "（默认）" else "（已调整）"
             isChecked = copiedMask.includePost; tag = "mask_post"
         }
-        panel.addView(filmToggle, LinearLayout.LayoutParams(-1, dp(68)))
-        panel.addView(grainToggle, LinearLayout.LayoutParams(-1, dp(68)))
-        panel.addView(postToggle, LinearLayout.LayoutParams(-1, dp(68)).apply { bottomMargin = dp(8) })
+        panel.addView(filmToggle, LinearLayout.LayoutParams(-1, dp(64)))
+        panel.addView(grainToggle, LinearLayout.LayoutParams(-1, dp(64)))
+        panel.addView(postToggle, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(4) })
+
+        val bokehToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "景深虚化" + if (source.post.lens?.enabled == true) "（ƒ/${source.post.lens.aperture}）" else "（默认）"
+            isChecked = copiedMask.includeBokeh; tag = "mask_bokeh"
+        } else null
+        val portraitToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "人像美颜" + if (source.post.experimental.portrait.isActive) "（已调整）" else "（关闭）"
+            isChecked = copiedMask.includePortrait; tag = "mask_portrait"
+        } else null
+        val perspectiveToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "构图与透视" + if (source.post.experimental.perspective.isActive) "（已调整）" else "（默认）"
+            isChecked = copiedMask.includePerspective; tag = "mask_perspective"
+        } else null
+        val denoiseToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "AI 降噪" + if (source.post.experimental.denoise.enabled) "（${source.post.experimental.denoise.model.displayName}）" else "（关闭）"
+            isChecked = copiedMask.includeDenoise; tag = "mask_denoise"
+        } else null
+        val superResToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "AI 超分导出" + if (source.post.experimental.superRes.enabled) "（开启）" else "（关闭）"
+            isChecked = copiedMask.includeSuperRes; tag = "mask_superres"
+        } else null
+        val indigoToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "Indigo 色彩模式（${source.post.experimental.indigoColorMode.title}）"
+            isChecked = copiedMask.includeIndigoColorMode; tag = "mask_indigo"
+        } else null
+        val sheetToggle = if (ExperimentalLab.isAvailable) CatalogGlassToggle(this, env).apply {
+            text = "联系表裁切与排版"
+            isChecked = copiedMask.includeSheetLayout; tag = "mask_sheet"
+        } else null
+
+        if (ExperimentalLab.isAvailable) {
+            val expList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            listOfNotNull(bokehToggle, portraitToggle, perspectiveToggle, denoiseToggle, superResToggle, indigoToggle, sheetToggle)
+                .forEach { expList.addView(it, LinearLayout.LayoutParams(-1, dp(56))) }
+            val expScroll = ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                addView(expList, FrameLayout.LayoutParams(-1, -2))
+            }
+            panel.addView(expScroll, LinearLayout.LayoutParams(-1, dp(220)).apply { bottomMargin = dp(8) })
+        }
 
         val confirmBtn = CatalogGlassButton(this, env, true).apply {
             text = if (syncAll) "同步到全部 ${libraryPhotos.size} 张照片" else "复制设置"
             tag = if (syncAll) "confirm_sync_all" else "confirm_copy_settings"
             setOnClickListener {
-                val mask = CopySettingsMask(filmToggle.isChecked, grainToggle.isChecked, postToggle.isChecked)
+                val postChecked = postToggle.isChecked
+                val mask = if (ExperimentalLab.isAvailable) {
+                    CopySettingsMask(
+                        includeFilm = filmToggle.isChecked,
+                        includeGrain = grainToggle.isChecked,
+                        includePost = postChecked,
+                        includeBokeh = bokehToggle?.isChecked ?: postChecked,
+                        includePortrait = portraitToggle?.isChecked ?: postChecked,
+                        includePerspective = perspectiveToggle?.isChecked ?: postChecked,
+                        includeDenoise = denoiseToggle?.isChecked ?: postChecked,
+                        includeSuperRes = superResToggle?.isChecked ?: postChecked,
+                        includeIndigoColorMode = indigoToggle?.isChecked ?: postChecked,
+                        includeSheetLayout = sheetToggle?.isChecked ?: postChecked,
+                    )
+                } else {
+                    CopySettingsMask(filmToggle.isChecked, grainToggle.isChecked, postChecked)
+                }
                 if (!mask.anySelected) {
                     Toast.makeText(this@MainActivity, "请至少勾选一项设置", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
@@ -2237,6 +2573,29 @@ class MainActivity : ComponentActivity() {
         body.addView(label("先完成调色、胶片、颗粒与边框，再缩小整张照片。低像素输出会让细颗粒自然融合；想保留明显颗粒，可提高颗粒尺寸后再导出。\n\nTIFF 当前为 8 位 RGB，无损但文件较大；不增加原图的色彩位深。",12f,EditorPalette.muted).apply {
             setPadding(0,dp(8),0,dp(12))
         })
+        if (ExperimentalLab.isAvailable) {
+            if (!batch) {
+                pendingExportWatermark = postSettings.experimental.watermark
+                pendingContactSheetMode = false
+            } else {
+                pendingExportWatermark = postSettings.experimental.watermark
+                pendingExportContactSheet = postSettings.experimental.contactSheet
+            }
+            ExperimentalLab.facade.createWatermarkOptionsView(
+                context = this,
+                initialWatermark = pendingExportWatermark,
+                initialSheet = pendingExportContactSheet,
+                initialContactSheetMode = batch && pendingContactSheetMode,
+                showContactSheetControls = batch,
+                onWatermarkChanged = { wm -> pendingExportWatermark = wm },
+                onContactSheetChanged = { sheet, enabled ->
+                    pendingExportContactSheet = sheet
+                    pendingContactSheetMode = enabled
+                },
+            )?.let { wmView ->
+                body.addView(wmView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(8) })
+            }
+        }
         format.onItemSelectedListener = object:AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {updateQuality()}
             override fun onNothingSelected(parent:AdapterView<*>?) = Unit
@@ -2257,8 +2616,13 @@ class MainActivity : ComponentActivity() {
                 value
             } else edges[resolution.selectedItemPosition]
             val captured = ExportSettings(
-                format=if(format.selectedItemPosition==0) ExportFormat.JPEG else ExportFormat.TIFF,
-                jpegQuality=quality.progress+1,maxLongEdge=edge)
+                format = if(format.selectedItemPosition==0) ExportFormat.JPEG else ExportFormat.TIFF,
+                jpegQuality = quality.progress+1,
+                maxLongEdge = edge,
+                watermark = if (ExperimentalLab.isAvailable) pendingExportWatermark else WatermarkOptions(),
+                contactSheet = if (ExperimentalLab.isAvailable) pendingExportContactSheet else ContactSheetOptions(),
+                contactSheetMode = ExperimentalLab.isAvailable && batch && pendingContactSheetMode,
+            )
             pendingExportSettings = captured
             preferences.edit().putString("export.format",captured.format.name)
                 .putInt("export.quality",captured.jpegQuality)
@@ -2447,7 +2811,7 @@ class MainActivity : ComponentActivity() {
                 .setPositiveButton("知道了",null)
                 .setNeutralButton("关闭颗粒") { _,_ ->
                     grainSettings=grainSettings.copy(enabled=false);grainSettings.save(preferences)
-                    updateControls();sourceUri?.let(::loadPhoto)
+                    persistActiveRecipe(true);updateControls();sourceUri?.let { loadPhotoInternal(it) }
                 }
                 .setNegativeButton("取消",null).show()
             return
@@ -2530,9 +2894,8 @@ class MainActivity : ComponentActivity() {
         panel.addView(label("保存时会按原图分辨率呈现颗粒细节。",12f,EditorPalette.muted))
         fun updatePreview(tracking:Boolean) {
             if(loading)return
-            if(grainSettings.enabled && grainPreview==null)sourceUri?.let(::loadPhoto)
-            else if(original!=null)renderPreview(tracking)
-            else sourceUri?.let(::loadPhoto)
+            if (original != null) renderPreview(tracking)
+            else sourceUri?.let { loadPhotoInternal(it) }
         }
         var lastPublished=current
         publish=publish@ {tracking ->
@@ -2576,8 +2939,10 @@ class MainActivity : ComponentActivity() {
         val dialog=AlertDialog.Builder(this).setTitle("颗粒设置")
             .setView(catalogSheet(this,dialogEnvironment,grainSheet)).create()
         grainDialog=dialog
+        grainBeforeDialog=current
         dialog.setOnDismissListener {
             ready=false;grainDialog=null
+            grainBeforeDialog=null
             if(!committed && grainSettings!=current) {
                 grainSettings=current
                 if(!destroyed) {updateControls();updatePreview(false)}
@@ -2586,7 +2951,14 @@ class MainActivity : ComponentActivity() {
         dialog.setOnShowListener {
             panel.requestFocus();grainScroll.post {grainScroll.scrollTo(0,0)}
             apply.setOnClickListener {
-                if(publish(false)) {committed=true;grainSettings.save(preferences);persistActiveRecipe(true);dialog.dismiss();updateControls()}
+                if (publish(false)) {
+                    committed=true
+                    grainBeforeDialog=null
+                    grainSettings.save(preferences)
+                    persistActiveRecipe(true)
+                    dialog.dismiss()
+                    updateControls()
+                }
             }
             source.onItemSelectedListener=object:AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long) {
@@ -2756,8 +3128,14 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (!destroyed) {
                         exporting = false
+                        val diagSummary = if (ExperimentalLab.isAvailable && result.diagnostics.isNotEmpty()) {
+                            "\n提示：" + result.diagnostics.joinToString(" · ") { it.userMessage }
+                        } else ""
+                        if (ExperimentalLab.isAvailable && result.diagnostics.isNotEmpty()) {
+                            showDiagnosticBanner(result.diagnostics)
+                        }
                         status.text = "已保存 ${exportSnapshot.format.name} · ${result.width} × ${result.height} · ${formatSeconds(result.elapsedMillis)} 秒" +
-                            if (result.resized) "\n已按输出设置或处理尺寸限制缩小。" else ""
+                            (if (result.resized) "\n已按输出设置或处理尺寸限制缩小。" else "") + diagSummary
                         updateControls()
                     }
                 }
@@ -2904,15 +3282,27 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (!destroyed) {
                         exporting = false; batchExporting = false
+                        val diagSuffix = if (ExperimentalLab.isAvailable && result.diagnostics.isNotEmpty()) {
+                            "\n提示：" + result.diagnostics.joinToString(" · ") { it.userMessage }
+                        } else ""
+                        if (ExperimentalLab.isAvailable && result.diagnostics.isNotEmpty()) {
+                            showDiagnosticBanner(result.diagnostics)
+                        }
                         val summary = "${if(result.cancelled) "已取消导出" else "导出完成"} · 已保存 ${result.succeeded} · 失败 ${result.failures.size}" +
                             if(result.remaining > 0) " · 未处理 ${result.remaining}" else ""
-                        status.text = "$summary\n${formatSeconds(result.elapsedMillis)} 秒"
+                        status.text = "$summary\n${formatSeconds(result.elapsedMillis)} 秒$diagSuffix"
                         batchProgressTitle?.text = if (result.cancelled) "已取消导出" else "导出完成"
                         batchProgressBar?.progress = if (result.cancelled) lastBatchPercent else 100
                         batchProgressDetail?.text = "已保存 ${result.succeeded} 张到 $destinationLabel"
                         batchProgressStats?.text = "失败 ${result.failures.size}${if (result.remaining > 0) " · 未处理 ${result.remaining}" else ""} · 用时 ${formatSeconds(result.elapsedMillis)} 秒"
-                        if (result.failures.isNotEmpty()) {
-                            batchProgressFailureText?.text = result.failures.joinToString("\n\n") { "${it.name}\n${it.reason}" }
+                        val notes = buildList {
+                            result.failures.forEach { add("${it.name}\n${it.reason}") }
+                            if (ExperimentalLab.isAvailable && result.diagnostics.isNotEmpty()) {
+                                add("诊断说明：\n" + result.diagnostics.joinToString("\n") { "• ${it.userMessage}" })
+                            }
+                        }
+                        if (notes.isNotEmpty()) {
+                            batchProgressFailureText?.text = notes.joinToString("\n\n")
                             batchProgressFailureScroll?.visibility = View.VISIBLE
                         }
                         batchProgressCancel?.isEnabled = true
@@ -2989,6 +3379,9 @@ class MainActivity : ComponentActivity() {
             "预览 ${it.width} × ${it.height} · ${if (showOriginal || rendered == null) "原图" else "胶片效果"}"
         } ?: ""
         updateHistogramVisibility()
+        if (inCompositionMode) {
+            photo.post { if (!destroyed && inCompositionMode) syncCompositionOverlayGeometry() }
+        }
         // Keep normal strong references until no view or worker needs a bitmap. Android's GC
         // reclaims replaced/stale previews; explicit recycle could invalidate an in-flight draw.
     }
@@ -3003,12 +3396,16 @@ class MainActivity : ComponentActivity() {
         filmModuleButton.isEnabled=!locked
         if (::grainModuleButton.isInitialized) grainModuleButton.isEnabled=!locked
         postModuleButton.isEnabled=!locked
+        bokehModuleButton?.isEnabled=!locked
+        portraitModuleButton?.isEnabled=!locked
+        compositionModuleButton?.isEnabled=!locked
+        aiModuleButton?.isEnabled=!locked
         postPanel?.isEnabled=!locked
         exportButton.isEnabled = precisePreviewReady && rendered != null && selectedFilm != null && !loading && !rendering && !locked
         (depthButton as? TextView)?.text = if (postSettings.lens == null) "虚化" else "虚化 ✓"
         depthButton?.isEnabled = exportButton.isEnabled || (postSettings.lens != null && original != null && !locked && !rendering && !loading)
         depthButton?.alpha = if (exportButton.isEnabled) 1f else .5f
-        depthButton?.visibility = if (original == null) View.GONE else View.VISIBLE
+        depthButton?.visibility = if (original == null || inCompositionMode) View.GONE else View.VISIBLE
         intensitySlider.isEnabled = original != null && !locked
         resetIntensityButton.isEnabled = original != null && !locked && intensity != 100
         grainButton.isEnabled = processor != null && !locked
@@ -3018,7 +3415,11 @@ class MainActivity : ComponentActivity() {
         grainButton.text = grainText
         grainSummaryLabel?.text = if (!grainSettings.enabled) "当前未开启胶片颗粒 · 点击下方配置" else "当前：$grainText"
         updateFilmStrip()
-        refreshLibraryUi()
+        if (!inEditor) refreshLibraryUi()
+        updateBusyIndicators(locked)
+    }
+
+    private fun updateBusyIndicators(locked: Boolean) {
         val busy = loading || rendering || exporting || importingPack
         if (!busy && librarySaveFailure != null) status.text = "图库保存失败：$librarySaveFailure。当前设置仍在内存中，请从图库重试。"
         editorStatusOverlay?.visibility = if (busy || status.text.isNotBlank()) View.VISIBLE else View.GONE
@@ -3059,6 +3460,8 @@ class MainActivity : ComponentActivity() {
         previewGeneration.incrementAndGet()
         exportCancelled.set(true)
         previewBarrier.incrementAndGet();pendingPreview=null
+        cancelDebouncedPreview()
+        hideLoupeRunnable?.let { previewScheduleHandler.removeCallbacks(it) }
         packCancelled.set(true)
         exportSettingsDialog?.dismiss()
         libraryRecoveryDialog?.dismiss()
@@ -3072,6 +3475,8 @@ class MainActivity : ComponentActivity() {
         photo.setImageDrawable(null)
         original = null
         rendered = null
+        cacheDialog?.dismiss()
+        previewIO.shutdown()
         thumbExecutor.shutdownNow()
         histogramExecutor.shutdownNow()
         libraryThumbs.values.forEach { it.recycle() }
@@ -3112,5 +3517,918 @@ class MainActivity : ComponentActivity() {
         private const val REQUEST_GRAIN_PACK = 103
         private const val REQUEST_IMPORT_PHOTOS = 104
         private const val REQUEST_BATCH_DESTINATION = 105
+    }
+
+    // ==================== EXPERIMENTAL 1.2.0 WORKBENCH MODULES ====================
+
+    private fun setupExperimentalPreviewOverlays(preview: FrameLayout) {
+        val overlay = object : View(this) {
+            private val reticlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = dp(2).toFloat()
+                color = EditorPalette.accent
+            }
+            private val spotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = dp(1.5f.roundToInt()).toFloat()
+                color = 0xCCFFFFFF.toInt()
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val rect = photoDisplayRect() ?: return
+                if (editorModule == 3 && postSettings.lens?.enabled == true) {
+                    val l = postSettings.lens!!
+                    val cx = rect.left + l.x * rect.width()
+                    val cy = rect.top + l.y * rect.height()
+                    val r = dp(16).toFloat()
+                    canvas.drawCircle(cx, cy, r, reticlePaint)
+                    canvas.drawCircle(cx, cy, dp(3).toFloat(), reticlePaint)
+                }
+                if (editorModule == 4 && portraitSection == PortraitSectionTab.BLEMISH) {
+                    for (spot in postSettings.experimental.portrait.blemishSpots) {
+                        val sx = rect.left + spot.x * rect.width()
+                        val sy = rect.top + spot.y * rect.height()
+                        canvas.drawCircle(sx, sy, (spot.radius * rect.width()).coerceAtLeast(dp(5).toFloat()), spotPaint)
+                    }
+                }
+            }
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                val rect = photoDisplayRect() ?: return false
+                if (rect.width() <= 1f || rect.height() <= 1f) return false
+                val nx = ((event.x - rect.left) / rect.width()).coerceIn(0f, 1f)
+                val ny = ((event.y - rect.top) / rect.height()).coerceIn(0f, 1f)
+                if (editorModule == 3 && postSettings.lens?.enabled == true) {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                            val current = postSettings.lens ?: return false
+                            postSettings = postSettings.copy(lens = current.copy(x = nx, y = ny))
+                            invalidate()
+                            showFocusLoupe(nx, ny, event.x)
+                            renderPreview(interactive = true)
+                            return true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            val current = postSettings.lens ?: return false
+                            postSettings = postSettings.copy(lens = current.copy(x = nx, y = ny))
+                            invalidate()
+                            scheduleHideFocusLoupe()
+                            persistActiveRecipe(true)
+                            renderPreview(interactive = false)
+                            return true
+                        }
+                    }
+                } else if (editorModule == 4 && portraitSection == PortraitSectionTab.BLEMISH && blemishBrushActive) {
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) return true
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        val curP = postSettings.experimental.portrait
+                        val nextSpots = curP.blemishSpots + BlemishSpot(nx, ny, blemishBrushSize.normalizedRadius)
+                        val nextPortrait = curP.copy(enabled = true, blemishSpots = nextSpots).clamped()
+                        postSettings = postSettings.copy(
+                            experimental = postSettings.experimental.copy(portrait = nextPortrait),
+                        )
+                        invalidate()
+                        refreshPortraitUi?.invoke()
+                        persistActiveRecipe(true)
+                        renderPreview()
+                        return true
+                    }
+                }
+                return false
+            }
+        }.apply {
+            tag = "experimental_canvas_overlay"
+            visibility = View.GONE
+        }
+        canvasOverlayView = overlay
+        preview.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+
+        val compOverlay = ExperimentalLab.facade.createCompositionOverlay(this)?.apply {
+            visibility = View.GONE
+        }
+        compositionOverlayView = compOverlay
+        if (compOverlay != null) {
+            preview.addView(compOverlay, FrameLayout.LayoutParams(-1, -1))
+        }
+        photo.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (inCompositionMode) syncCompositionOverlayGeometry()
+        }
+
+        val loupeImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+        focusLoupeImage = loupeImg
+        val loupeCrosshair = object : View(this) {
+            private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = EditorPalette.accent
+                strokeWidth = dp(1.5f.roundToInt()).toFloat()
+                style = android.graphics.Paint.Style.STROKE
+            }
+            override fun onDraw(canvas: android.graphics.Canvas) {
+                super.onDraw(canvas)
+                val cx = width * 0.5f; val cy = height * 0.5f
+                canvas.drawCircle(cx, cy, dp(10).toFloat(), p)
+                canvas.drawLine(cx - dp(16), cy, cx + dp(16), cy, p)
+                canvas.drawLine(cx, cy - dp(16), cx, cy + dp(16), p)
+            }
+        }
+        val loupeBox = FrameLayout(this).apply {
+            tag = "focus_loupe"
+            visibility = View.GONE
+            background = EditorPalette.rounded(0xEE18120E.toInt(), dp(64).toFloat(), EditorPalette.accent)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            clipToOutline = true
+            addView(loupeImg, FrameLayout.LayoutParams(-1, -1))
+            addView(loupeCrosshair, FrameLayout.LayoutParams(-1, -1))
+        }
+        focusLoupeContainer = loupeBox
+        preview.addView(loupeBox, FrameLayout.LayoutParams(dp(128), dp(128), Gravity.TOP or Gravity.START).apply {
+            setMargins(dp(14), dp(14), dp(14), 0)
+        })
+
+        val banner = TextView(this).apply {
+            tag = "experimental_diagnostic_banner"
+            textSize = 11.5f
+            setTextColor(EditorPalette.text)
+            background = EditorPalette.rounded(0xE6302218.toInt(), dp(12).toFloat(), 0x88E89E54.toInt())
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+            setOnClickListener { visibility = View.GONE }
+        }
+        diagnosticBanner = banner
+        preview.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply {
+            setMargins(dp(12), dp(62), dp(12), 0)
+        })
+    }
+
+    private fun photoDisplayRect(): android.graphics.RectF? {
+        val d = photo.drawable ?: return null
+        if (d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) return null
+        val rect = android.graphics.RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        photo.imageMatrix.mapRect(rect)
+        return rect
+    }
+
+    private fun syncCanvasOverlayState() {
+        val overlay = canvasOverlayView ?: return
+        val needsBokehPick = editorModule == 3 && postSettings.lens?.enabled == true && !inCompositionMode
+        val needsBlemishPick = editorModule == 4 && portraitSection == PortraitSectionTab.BLEMISH && blemishBrushActive && !inCompositionMode
+        overlay.visibility = if ((needsBokehPick || needsBlemishPick) && original != null) View.VISIBLE else View.GONE
+        overlay.invalidate()
+    }
+
+    private fun showDiagnosticBanner(items: List<ExperimentalDiagnosticItem>) {
+        val banner = diagnosticBanner ?: return
+        if (items.isEmpty()) return
+        banner.text = items.distinctBy { it.code }.joinToString(" · ") { it.userMessage }
+        banner.visibility = View.VISIBLE
+    }
+
+    private fun showFocusLoupe(nx: Float, ny: Float, touchX: Float) {
+        val container = focusLoupeContainer ?: return
+        val img = focusLoupeImage ?: return
+        val bmp = rendered ?: original ?: return
+        hideLoupeRunnable?.let { previewScheduleHandler.removeCallbacks(it) }
+        val cropEdge = (minOf(bmp.width, bmp.height) / 4).coerceAtLeast(32)
+        val cx = (nx * bmp.width).toInt().coerceIn(cropEdge / 2, (bmp.width - cropEdge / 2).coerceAtLeast(cropEdge / 2))
+        val cy = (ny * bmp.height).toInt().coerceIn(cropEdge / 2, (bmp.height - cropEdge / 2).coerceAtLeast(cropEdge / 2))
+        val left = (cx - cropEdge / 2).coerceIn(0, (bmp.width - cropEdge).coerceAtLeast(0))
+        val top = (cy - cropEdge / 2).coerceIn(0, (bmp.height - cropEdge).coerceAtLeast(0))
+        val w = cropEdge.coerceAtMost(bmp.width - left)
+        val h = cropEdge.coerceAtMost(bmp.height - top)
+        if (w > 0 && h > 0) {
+            val patch = Bitmap.createBitmap(bmp, left, top, w, h)
+            val zoomed = Bitmap.createScaledBitmap(patch, w * 2, h * 2, true)
+            if (zoomed !== patch) patch.recycle()
+            img.setImageBitmap(zoomed)
+        }
+        val params = container.layoutParams as FrameLayout.LayoutParams
+        val wantEnd = touchX < (photo.width * 0.5f)
+        val desiredGravity = Gravity.TOP or if (wantEnd) Gravity.END else Gravity.START
+        if (params.gravity != desiredGravity) {
+            params.gravity = desiredGravity
+            container.layoutParams = params
+        }
+        container.visibility = View.VISIBLE
+    }
+
+    private fun scheduleHideFocusLoupe() {
+        val container = focusLoupeContainer ?: return
+        hideLoupeRunnable?.let { previewScheduleHandler.removeCallbacks(it) }
+        val task = Runnable { container.visibility = View.GONE }
+        hideLoupeRunnable = task
+        previewScheduleHandler.postDelayed(task, 600L)
+    }
+
+    private fun expSliderRow(
+        title: String,
+        sliderTag: String,
+        min: Int,
+        max: Int,
+        initial: Int,
+        format: (Int) -> String = { it.toString() },
+        onChanged: (Int, Boolean) -> Unit,
+    ): Pair<LinearLayout, (Int) -> Unit> {
+        var binding = false
+        var tracking = false
+        val valueLabel = label(format(initial), 11.5f, EditorPalette.accent).apply {
+            gravity = Gravity.END
+        }
+        val slider = CatalogGlassSlider(this, glassEnvironment).apply {
+            tag = sliderTag
+            this.max = max - min
+            progress = (initial - min).coerceIn(0, max - min)
+            contentDescription = title
+            setOnSeekBarChangeListener(object : CatalogGlassSlider.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: CatalogGlassSlider?, p: Int, fromUser: Boolean) {
+                    val v = p + min
+                    valueLabel.text = format(v)
+                    if (!binding) onChanged(v, tracking)
+                }
+                override fun onStartTrackingTouch(bar: CatalogGlassSlider?) { tracking = true }
+                override fun onStopTrackingTouch(bar: CatalogGlassSlider?) {
+                    tracking = false
+                    if (!binding) onChanged(progress + min, false)
+                }
+            })
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            val hdr = LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label(title, 12f, EditorPalette.text), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(valueLabel, LinearLayout.LayoutParams(-2, -2))
+            }
+            addView(hdr)
+            addView(slider, LinearLayout.LayoutParams(-1, dp(48)))
+        }
+        val setter: (Int) -> Unit = { v ->
+            binding = true
+            slider.progress = (v - min).coerceIn(0, max - min)
+            valueLabel.text = format(v.coerceIn(min, max))
+            binding = false
+        }
+        return row to setter
+    }
+
+    private fun buildBokehModuleView(): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "bokeh_tools"
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        val lenses = ExperimentalLab.facade.availableLenses()
+        var binding = false
+        val enabledSwitch = CatalogGlassToggle(this, glassEnvironment).apply {
+            text = "景深虚化（点按预览可对焦并放大 200%）"
+            tag = "bokeh_enabled"
+        }
+        container.addView(enabledSwitch, LinearLayout.LayoutParams(-1, dp(62)))
+
+        val chipRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lensChips = linkedMapOf<String, TextView>()
+        val chipScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(chipRow, FrameLayout.LayoutParams(-2, -2))
+        }
+        container.addView(chipScroll, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+
+        val stops = listOf(0.95f, 1.2f, 1.4f, 1.8f, 2.0f, 2.8f, 4.0f, 5.6f, 8.0f)
+        fun updateLensRecipe(fromDrag: Boolean, transform: (LensRecipe) -> LensRecipe) {
+            if (binding || exporting || choosingDestination) return
+            val base = postSettings.lens ?: LensRecipe(
+                profile = lenses.firstOrNull()?.id ?: "SUMMILUX_50",
+                aperture = 1.8f,
+                x = 0.5f,
+                y = 0.5f,
+                enabled = true,
+            )
+            val next = transform(base).clamped()
+            postSettings = postSettings.copy(lens = next)
+            syncCanvasOverlayState()
+            if (!fromDrag) persistActiveRecipe(true)
+            if (original != null) renderPreview(fromDrag)
+        }
+
+        val (apRow, setAp) = expSliderRow("光圈", "bokeh_aperture", 0, stops.lastIndex, 3, { "ƒ/${stops[it]}" }) { idx, drag ->
+            updateLensRecipe(drag) { it.copy(aperture = stops[idx], enabled = true) }
+        }
+        val (dofRow, setDof) = expSliderRow("景深宽度", "bokeh_dof_width", 2, 45, 14, { String.format(java.util.Locale.US, "%.2f", it / 100f) }) { v, drag ->
+            updateLensRecipe(drag) { it.copy(dofWidth = v / 100f) }
+        }
+        val (catRow, setCat) = expSliderRow("口径蚀", "bokeh_cateye", 0, 100, 42, { "$it%" }) { v, drag ->
+            updateLensRecipe(drag) { it.copy(catEye = v / 100f) }
+        }
+        val (swirlRow, setSwirl) = expSliderRow("旋焦", "bokeh_swirl", 0, 100, 14, { "$it%" }) { v, drag ->
+            updateLensRecipe(drag) { it.copy(swirl = v / 100f) }
+        }
+        val (hiRow, setHi) = expSliderRow("高光光斑", "bokeh_highlight", 0, 100, 45, { "$it%" }) { v, drag ->
+            updateLensRecipe(drag) { it.copy(highlightBoost = v / 100f) }
+        }
+        val (chrRow, setChr) = expSliderRow("色散", "bokeh_chromatic", 0, 100, 22, { "$it%" }) { v, drag ->
+            updateLensRecipe(drag) { it.copy(chromatic = v / 100f) }
+        }
+
+        for (info in lenses) {
+            val chip = label(info.title, 12.5f, EditorPalette.text).apply {
+                tag = "bokeh_lens_${info.id}"
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    updateLensRecipe(false) {
+                        it.copy(profile = info.id, enabled = true, catEye = null, swirl = null, highlightBoost = null, chromatic = null)
+                    }
+                    refreshBokehUi?.invoke()
+                }
+            }
+            lensChips[info.id] = chip
+            chipRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
+
+        enabledSwitch.onCheckedChange = { checked ->
+            if (!binding) {
+                if (checked) {
+                    updateLensRecipe(false) { it.copy(enabled = true) }
+                } else {
+                    postSettings = postSettings.copy(lens = postSettings.lens?.copy(enabled = false))
+                    syncCanvasOverlayState()
+                    persistActiveRecipe(true)
+                    if (original != null) renderPreview()
+                }
+                refreshBokehUi?.invoke()
+            }
+        }
+
+        container.addView(apRow)
+        container.addView(dofRow)
+        container.addView(catRow)
+        container.addView(swirlRow)
+        container.addView(hiRow)
+        container.addView(chrRow)
+
+        refreshBokehUi = {
+            binding = true
+            val r = postSettings.lens
+            enabledSwitch.isChecked = r?.enabled == true
+            val activeId = r?.profile ?: lenses.firstOrNull()?.id ?: ""
+            val activeInfo = lenses.firstOrNull { it.id == activeId } ?: lenses.firstOrNull()
+            for ((id, chip) in lensChips) {
+                val sel = id == activeId && (r?.enabled == true)
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(14).toFloat(), 0x33D9B780)
+            }
+            val apIdx = stops.indices.minByOrNull { kotlin.math.abs(stops[it] - (r?.aperture ?: 1.8f)) } ?: 3
+            setAp(apIdx)
+            setDof(((r?.dofWidth ?: 0.14f) * 100f).roundToInt())
+            setCat((((r?.catEye ?: activeInfo?.defaultCatEye ?: 0.42f)) * 100f).roundToInt())
+            setSwirl((((r?.swirl ?: activeInfo?.defaultSwirl ?: 0.14f)) * 100f).roundToInt())
+            setHi((((r?.highlightBoost ?: activeInfo?.defaultHighlightBoost ?: 0.45f)) * 100f).roundToInt())
+            setChr((((r?.chromatic ?: activeInfo?.defaultChromatic ?: 0.22f)) * 100f).roundToInt())
+            binding = false
+        }
+        refreshBokehUi?.invoke()
+        return container
+    }
+
+    private fun buildPortraitModuleView(): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "portrait_tools"
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        var binding = false
+        fun updatePortrait(fromDrag: Boolean, transform: (PortraitConfig) -> PortraitConfig) {
+            if (binding || exporting || choosingDestination) return
+            val nextP = transform(postSettings.experimental.portrait).clamped()
+            postSettings = postSettings.copy(experimental = postSettings.experimental.copy(portrait = nextP))
+            syncCanvasOverlayState()
+            if (!fromDrag) persistActiveRecipe(true)
+            if (original != null) renderPreview(fromDrag)
+        }
+
+        val topRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        val enabledSwitch = CatalogGlassToggle(this, glassEnvironment).apply {
+            text = "人像美颜精修"
+            tag = "portrait_enabled"
+            onCheckedChange = { checked ->
+                if (!binding) updatePortrait(false) { it.copy(enabled = checked) }
+            }
+        }
+        val resetSectionBtn = button("重置本组", "portrait_section_reset") {
+            updatePortrait(false) { p ->
+                when (portraitSection) {
+                    PortraitSectionTab.BLEMISH -> p.copy(acne = 0, freckles = 0, deShine = 0, wrinkles = 0, blemishSpots = emptyList(), darkCircles = 0, smileLines = 0)
+                    PortraitSectionTab.SKIN -> p.copy(smoothMode = PortraitSmoothMode.NEUTRAL_GRAY, smooth = 0, texture = 65, skinTone = 0, skinEven = 0, skinRosy = 0)
+                    PortraitSectionTab.FACE -> p.copy(faceSlim = 0, vFace = 0, cheekboneSlim = 0, eyeEnlarge = 0, eyeBrighten = 0, teethWhiten = 0, lipTint = 0)
+                    PortraitSectionTab.BODY -> p.copy(bodySlim = 0, waistSlim = 0, legLengthen = 0, headShrink = 0, limbSlim = 0)
+                }
+            }
+            refreshPortraitUi?.invoke()
+        }.apply { textSize = 11.5f }
+        topRow.addView(enabledSwitch, LinearLayout.LayoutParams(0, dp(58), 1f))
+        topRow.addView(resetSectionBtn, LinearLayout.LayoutParams(dp(92), dp(46)))
+        container.addView(topRow)
+
+        val missingModelHint = label("未检测到部分人像模型，点击此处前往模型管理导入 →", 11.5f, EditorPalette.accent).apply {
+            tag = "portrait_missing_model_hint"
+            setPadding(dp(8), dp(4), dp(8), dp(6))
+            setOnClickListener {
+                ExperimentalLab.facade.showModelManager(this@MainActivity) { refreshPortraitUi?.invoke() }
+            }
+        }
+        container.addView(missingModelHint)
+
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val sectionChips = linkedMapOf<PortraitSectionTab, TextView>()
+        val sectionBodies = linkedMapOf<PortraitSectionTab, LinearLayout>()
+        for (tab in PortraitSectionTab.entries) {
+            val chip = label(tab.title, 12.5f, EditorPalette.text).apply {
+                tag = "portrait_tab_${tab.name}"
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    portraitSection = tab
+                    refreshPortraitUi?.invoke()
+                    syncCanvasOverlayState()
+                }
+            }
+            sectionChips[tab] = chip
+            tabRow.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        }
+        container.addView(tabRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+
+        val setters = mutableListOf<() -> Unit>()
+        fun addSlider(parent: LinearLayout, title: String, key: String, min: Int, max: Int, getter: (PortraitConfig) -> Int, writer: (PortraitConfig, Int) -> PortraitConfig) {
+            val (row, set) = expSliderRow(title, "portrait_$key", min, max, getter(postSettings.experimental.portrait)) { v, drag ->
+                updatePortrait(drag) { writer(it, v).copy(enabled = true) }
+            }
+            parent.addView(row)
+            setters += { set(getter(postSettings.experimental.portrait)) }
+        }
+
+        // Section 1: 祛瑕
+        val blemishBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addSlider(blemishBody, "祛痘", "acne", 0, 100, { it.acne }, { p, v -> p.copy(acne = v) })
+        addSlider(blemishBody, "祛斑", "freckles", 0, 100, { it.freckles }, { p, v -> p.copy(freckles = v) })
+        addSlider(blemishBody, "去油光", "deShine", 0, 100, { it.deShine }, { p, v -> p.copy(deShine = v) })
+        addSlider(blemishBody, "淡纹", "wrinkles", 0, 100, { it.wrinkles }, { p, v -> p.copy(wrinkles = v) })
+        addSlider(blemishBody, "黑眼圈", "darkCircles", 0, 100, { it.darkCircles }, { p, v -> p.copy(darkCircles = v) })
+        addSlider(blemishBody, "法令纹", "smileLines", 0, 100, { it.smileLines }, { p, v -> p.copy(smileLines = v) })
+        val brushToggle = CatalogGlassToggle(this, glassEnvironment).apply {
+            text = "点消瑕疵笔刷（轻点预览添加）"
+            tag = "portrait_blemish_brush"
+            onCheckedChange = { checked ->
+                blemishBrushActive = checked
+                syncCanvasOverlayState()
+            }
+        }
+        blemishBody.addView(brushToggle, LinearLayout.LayoutParams(-1, dp(52)))
+        val brushControls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(6), 0, dp(6), dp(4)) }
+        val brushChips = linkedMapOf<BlemishSpotBrushSize, TextView>()
+        for (sz in BlemishSpotBrushSize.entries) {
+            val chip = label("笔刷·${sz.title}", 12f, EditorPalette.text).apply {
+                tag = "blemish_size_${sz.name}"
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                setOnClickListener {
+                    blemishBrushSize = sz
+                    refreshPortraitUi?.invoke()
+                }
+            }
+            brushChips[sz] = chip
+            brushControls.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
+        val undoSpotBtn = button("撤销", "portrait_blemish_undo") {
+            updatePortrait(false) { it.copy(blemishSpots = it.blemishSpots.dropLast(1)) }
+            refreshPortraitUi?.invoke()
+        }.apply { textSize = 11.5f }
+        val clearSpotsBtn = button("清空", "portrait_blemish_clear") {
+            updatePortrait(false) { it.copy(blemishSpots = emptyList()) }
+            refreshPortraitUi?.invoke()
+        }.apply { textSize = 11.5f }
+        brushControls.addView(undoSpotBtn, LinearLayout.LayoutParams(dp(68), dp(40)).apply { marginEnd = dp(4) })
+        brushControls.addView(clearSpotsBtn, LinearLayout.LayoutParams(dp(68), dp(40)))
+        blemishBody.addView(brushControls)
+        sectionBodies[PortraitSectionTab.BLEMISH] = blemishBody
+        container.addView(blemishBody)
+
+        // Section 2: 磨皮肤色
+        val skinBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), dp(2), dp(8), dp(4)) }
+        val smoothModeChips = linkedMapOf<PortraitSmoothMode, TextView>()
+        for (m in PortraitSmoothMode.entries) {
+            val chip = label(m.title, 12f, EditorPalette.text).apply {
+                tag = "portrait_smooth_mode_${m.name}"
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                setOnClickListener {
+                    updatePortrait(false) { it.copy(smoothMode = m, enabled = true) }
+                    refreshPortraitUi?.invoke()
+                }
+            }
+            smoothModeChips[m] = chip
+            modeRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        }
+        skinBody.addView(modeRow)
+        addSlider(skinBody, "磨皮", "smooth", 0, 100, { it.smooth }, { p, v -> p.copy(smooth = v) })
+        addSlider(skinBody, "肤质保留", "texture", 0, 100, { it.texture }, { p, v -> p.copy(texture = v) })
+        addSlider(skinBody, "肤色明暗/冷暖", "skinTone", -100, 100, { it.skinTone }, { p, v -> p.copy(skinTone = v) })
+        addSlider(skinBody, "匀肤", "skinEven", 0, 100, { it.skinEven }, { p, v -> p.copy(skinEven = v) })
+        addSlider(skinBody, "红润气色", "skinRosy", 0, 100, { it.skinRosy }, { p, v -> p.copy(skinRosy = v) })
+        sectionBodies[PortraitSectionTab.SKIN] = skinBody
+        container.addView(skinBody)
+
+        // Section 3: 面部
+        val faceBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addSlider(faceBody, "瘦脸", "faceSlim", 0, 100, { it.faceSlim }, { p, v -> p.copy(faceSlim = v) })
+        addSlider(faceBody, "V脸", "vFace", 0, 100, { it.vFace }, { p, v -> p.copy(vFace = v) })
+        addSlider(faceBody, "颧骨", "cheekboneSlim", 0, 100, { it.cheekboneSlim }, { p, v -> p.copy(cheekboneSlim = v) })
+        addSlider(faceBody, "大眼", "eyeEnlarge", 0, 100, { it.eyeEnlarge }, { p, v -> p.copy(eyeEnlarge = v) })
+        addSlider(faceBody, "亮眼", "eyeBrighten", 0, 100, { it.eyeBrighten }, { p, v -> p.copy(eyeBrighten = v) })
+        addSlider(faceBody, "白牙", "teethWhiten", 0, 100, { it.teethWhiten }, { p, v -> p.copy(teethWhiten = v) })
+        addSlider(faceBody, "唇色", "lipTint", 0, 100, { it.lipTint }, { p, v -> p.copy(lipTint = v) })
+        sectionBodies[PortraitSectionTab.FACE] = faceBody
+        container.addView(faceBody)
+
+        // Section 4: 瘦身
+        val bodyBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        addSlider(bodyBody, "一键全身瘦身", "bodySlim", 0, 100, { it.bodySlim }, { p, v -> p.copy(bodySlim = v) })
+        addSlider(bodyBody, "瘦腰", "waistSlim", 0, 100, { it.waistSlim }, { p, v -> p.copy(waistSlim = v) })
+        addSlider(bodyBody, "长腿", "legLengthen", 0, 100, { it.legLengthen }, { p, v -> p.copy(legLengthen = v) })
+        addSlider(bodyBody, "小头", "headShrink", 0, 100, { it.headShrink }, { p, v -> p.copy(headShrink = v) })
+        addSlider(bodyBody, "四肢纤细", "limbSlim", 0, 100, { it.limbSlim }, { p, v -> p.copy(limbSlim = v) })
+        sectionBodies[PortraitSectionTab.BODY] = bodyBody
+        container.addView(bodyBody)
+
+        refreshPortraitUi = {
+            binding = true
+            val p = postSettings.experimental.portrait
+            enabledSwitch.isChecked = p.enabled
+            brushToggle.isChecked = blemishBrushActive
+            val bodyMissing = portraitSection == PortraitSectionTab.BODY && !ExperimentalLab.facade.isModelInstalled(this, "body_pose")
+            val faceMissing = portraitSection != PortraitSectionTab.BODY && !ExperimentalLab.facade.isModelInstalled(this, "face_landmarks")
+            missingModelHint.visibility = if (bodyMissing || faceMissing) View.VISIBLE else View.GONE
+            missingModelHint.text = if (bodyMissing) "全身美型需导入 body_pose 模型，点击前往模型管理 →" else "人像检测未安装高精度模型，将回退基础检测（点击导入）→"
+            for ((tab, chip) in sectionChips) {
+                val sel = tab == portraitSection
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(12).toFloat(), 0x33D9B780)
+                sectionBodies[tab]?.visibility = if (sel) View.VISIBLE else View.GONE
+            }
+            for ((sz, chip) in brushChips) {
+                val sel = sz == blemishBrushSize
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(10).toFloat(), 0x33D9B780)
+            }
+            for ((m, chip) in smoothModeChips) {
+                val sel = m == p.smoothMode
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(12).toFloat(), 0x33D9B780)
+            }
+            undoSpotBtn.isEnabled = p.blemishSpots.isNotEmpty()
+            clearSpotsBtn.isEnabled = p.blemishSpots.isNotEmpty()
+            setters.forEach { it() }
+            binding = false
+        }
+        refreshPortraitUi?.invoke()
+        return container
+    }
+
+    private fun buildCompositionModuleView(): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "composition_tools"
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+        }
+        val summary = label("", 12.5f, EditorPalette.muted).apply {
+            setPadding(dp(4), dp(2), dp(4), dp(8))
+        }
+        val enterBtn = CatalogGlassButton(this, glassEnvironment, true).apply {
+            text = "裁切与透视"
+            tag = "enter_composition_mode"
+            setOnClickListener { enterCompositionMode() }
+        }
+        val resetBtn = button("重置", "reset_composition") {
+            cachedPerspectivePose = null
+            postSettings = postSettings.copy(experimental = postSettings.experimental.copy(perspective = PerspectiveConfig()))
+            persistActiveRecipe(true)
+            refreshCompositionUi?.invoke()
+            if (original != null) renderPreview()
+        }
+        resetBtn.compactLabel = true
+        container.addView(summary)
+        container.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(enterBtn, LinearLayout.LayoutParams(0, dp(52), 2f))
+            addView(resetBtn, LinearLayout.LayoutParams(0, dp(52), 1f))
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        val sheetCropHost = FrameLayout(this).apply { visibility = View.GONE }
+        val sheetToggle = label("胶片索引图裁切  ▸", 13f, EditorPalette.muted).apply {
+            tag = "toggle_sheet_crop"
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+            isFocusable = true
+            setOnClickListener {
+                val expand = sheetCropHost.visibility != View.VISIBLE
+                sheetCropHost.visibility = if (expand) View.VISIBLE else View.GONE
+                text = if (expand) "胶片索引图裁切  ▾" else "胶片索引图裁切  ▸"
+                refreshCompositionUi?.invoke()
+                editorDrawer?.post { if (editorDrawerExpanded) setEditorDrawerExpanded(true) }
+            }
+        }
+        container.addView(sheetToggle, LinearLayout.LayoutParams(-1, dp(44)))
+        container.addView(sheetCropHost, LinearLayout.LayoutParams(-1, -2))
+        sheetCropHost.addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if (bottom - top != oldBottom - oldTop) {
+                editorDrawer?.post { if (editorDrawerExpanded) setEditorDrawerExpanded(true) }
+            }
+        }
+
+        refreshCompositionUi = refresh@{
+            val c = postSettings.experimental.perspective
+            summary.text = if (!c.isActive) "原图" else buildList {
+                add(if (c.aspect == PerspectiveAspect.FREE && c.cropBox == null) "原比例" else c.aspect.title)
+                if (c.normalizedQuarterTurns != 0) add("旋转 ${c.normalizedQuarterTurns * 90}°")
+                if (c.straighten != 0f) add("拉直 %.1f°".format(c.straighten))
+                if (c.correctsPerspective) add(when (c.mode) {
+                    PerspectiveMode.VERTICAL -> "垂直校正"
+                    PerspectiveMode.HORIZONTAL -> "水平校正"
+                    PerspectiveMode.FULL -> "全向校正"
+                    PerspectiveMode.MANUAL -> "手动校正"
+                    else -> "自动校正"
+                })
+            }.joinToString(" · ")
+            enterBtn.isEnabled = original != null && !exporting && !choosingDestination
+            resetBtn.isEnabled = c.isActive && !exporting && !choosingDestination
+            sheetCropHost.removeAllViews()
+            if (sheetCropHost.visibility != View.VISIBLE) return@refresh
+            ExperimentalLab.facade.createPerPhotoSheetCropView(
+                context = this,
+                initialCrop = postSettings.experimental.sheetCropFraming,
+                initialVertical = postSettings.experimental.sheetVertical,
+            ) { crop, vert ->
+                postSettings = postSettings.copy(
+                    experimental = postSettings.experimental.copy(
+                        sheetCrop = crop.mode,
+                        sheetCropFraming = crop,
+                        sheetVertical = vert,
+                    ),
+                )
+                persistActiveRecipe(true)
+            }?.let { sheetCropHost.addView(it, FrameLayout.LayoutParams(-1, -2)) }
+        }
+        refreshCompositionUi?.invoke()
+        return container
+    }
+
+    private fun enterCompositionMode() {
+        val orig = original ?: return
+        val host = compositionSheetHost ?: return
+        val overlay = compositionOverlayView ?: return
+        val preCfg = postSettings.experimental.perspective
+        inCompositionMode = true
+        depthButton?.visibility = View.GONE
+        compositionPreEdit = preCfg
+        setEditorDrawerExpanded(false)
+        overlay.visibility = View.VISIBLE
+        syncCanvasOverlayState()
+        syncCompositionOverlayGeometry()
+        if (preCfg.aspect != PerspectiveAspect.FREE || preCfg.zoom != 1f || preCfg.panX != 0f || preCfg.panY != 0f || preCfg.cropBox != null) {
+            renderPreview(false)
+        }
+
+        host.removeAllViews()
+        var analyzing = false
+        fun analyzePose() {
+            val activeSheet = compositionSheetView ?: return
+            if (analyzing) return
+            analyzing = true
+            worker.execute {
+                val poseRes = ExperimentalLab.facade.analyzePerspective(applicationContext, orig)
+                runOnUiThread {
+                    analyzing = false
+                    if (destroyed || !inCompositionMode || original !== orig || compositionSheetView !== activeSheet) {
+                        return@runOnUiThread
+                    }
+                    // A late analysis must never re-enable correction after a reset or mode change.
+                    val current = postSettings.experimental.perspective
+                    if (current.mode == PerspectiveMode.OFF || current.mode == PerspectiveMode.MANUAL) return@runOnUiThread
+                    cachedPerspectivePose = poseRes.value
+                    if (poseRes.diagnostics.isNotEmpty()) showDiagnosticBanner(poseRes.diagnostics)
+                    ExperimentalLab.facade.updateCompositionControlSheet(activeSheet, current, cachedPerspectivePose)
+                    syncCompositionOverlayGeometry()
+                }
+            }
+        }
+        val sheet = ExperimentalLab.facade.createCompositionControlSheet(
+            context = this,
+            config = postSettings.experimental.perspective,
+            pose = cachedPerspectivePose,
+            onConfigChanged = { cfg, tracking ->
+                postSettings = postSettings.copy(experimental = postSettings.experimental.copy(perspective = cfg))
+                syncCompositionOverlayGeometry()
+                if (!tracking) persistActiveRecipe(true)
+                renderPreview(tracking)
+            },
+            onAutoAnalyze = ::analyzePose,
+            onCancel = { exitCompositionMode(commit = false) },
+            onDone = { exitCompositionMode(commit = true) },
+        )
+        compositionSheetView = sheet
+        if (sheet != null) {
+            host.addView(sheet, FrameLayout.LayoutParams(-1, -2))
+            host.visibility = View.VISIBLE
+        }
+        if (preCfg.needsPoseAnalysis && cachedPerspectivePose == null) analyzePose()
+    }
+
+    private fun syncCompositionOverlayGeometry() {
+        val overlay = compositionOverlayView ?: return
+        val orig = original ?: return
+        val cfg = postSettings.experimental.perspective
+        val qt = cfg.normalizedQuarterTurns
+        val rotW = if (qt % 2 == 1) orig.height else orig.width
+        val rotH = if (qt % 2 == 1) orig.width else orig.height
+        val ratio = cfg.aspect.resolvedRatio(rotW, rotH)
+        val crop = ExperimentalLab.facade.resolveCompositionCropBox(orig.width, orig.height, cfg, cachedPerspectivePose)
+        ExperimentalLab.facade.updateCompositionOverlay(
+            overlay = overlay,
+            sourceWidth = rotW,
+            sourceHeight = rotH,
+            imageBounds = photoDisplayRect(),
+            cropBox = crop,
+            aspectRatio = ratio,
+        ) { nextCrop, tracking ->
+            val updated = postSettings.experimental.perspective.copy(
+                cropBox = nextCrop,
+                zoom = 1f,
+                panX = 0f,
+                panY = 0f,
+            )
+            postSettings = postSettings.copy(experimental = postSettings.experimental.copy(perspective = updated))
+            compositionSheetView?.let {
+                ExperimentalLab.facade.updateCompositionControlSheet(it, updated, cachedPerspectivePose)
+            }
+            if (!tracking) persistActiveRecipe(true)
+        }
+    }
+
+    private fun exitCompositionMode(commit: Boolean, persist: Boolean = true) {
+        if (!inCompositionMode) return
+        inCompositionMode = false
+        if (original != null) depthButton?.visibility = View.VISIBLE
+        compositionOverlayView?.visibility = View.GONE
+        compositionSheetHost?.visibility = View.GONE
+        compositionSheetHost?.removeAllViews()
+        compositionSheetView = null
+        if (!commit) {
+            val restored = compositionPreEdit ?: PerspectiveConfig()
+            postSettings = postSettings.copy(experimental = postSettings.experimental.copy(perspective = restored))
+            if (persist) persistActiveRecipe(true)
+            if (original != null) renderPreview()
+        } else {
+            if (persist) persistActiveRecipe(true)
+            if (original != null) renderPreview()
+        }
+        compositionPreEdit = null
+        refreshCompositionUi?.invoke()
+        syncCanvasOverlayState()
+    }
+
+    private fun buildAiModuleView(): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            tag = "ai_tools"
+            clipChildren = false; clipToPadding = false
+            setPadding(dp(8), dp(4), dp(8), dp(6))
+            visibility = View.GONE
+        }
+        var binding = false
+        fun updateExp(fromDrag: Boolean, transform: (ExperimentalSettings) -> ExperimentalSettings) {
+            if (binding || exporting || choosingDestination) return
+            postSettings = postSettings.copy(experimental = transform(postSettings.experimental))
+            if (!fromDrag) persistActiveRecipe(true)
+            if (original != null) renderPreview(fromDrag)
+        }
+
+        val denoiseSwitch = CatalogGlassToggle(this, glassEnvironment).apply {
+            text = "AI 降噪（仅相机 Bayer RAW · 精细预览与导出）"
+            tag = "denoise_enabled"
+            onCheckedChange = { checked ->
+                if (!binding) updateExp(false) { it.copy(denoise = it.denoise.copy(enabled = checked)) }
+                refreshAiUi?.invoke()
+            }
+        }
+        container.addView(denoiseSwitch, LinearLayout.LayoutParams(-1, dp(58)))
+
+        val denoiseModelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), dp(4)) }
+        val denoiseChips = linkedMapOf<DenoiseModel, TextView>()
+        for (m in DenoiseModel.entries) {
+            val chip = label(m.displayName, 12f, EditorPalette.text).apply {
+                tag = "denoise_model_${m.name}"
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener {
+                    updateExp(false) { it.copy(denoise = it.denoise.copy(model = m, enabled = true)) }
+                    refreshAiUi?.invoke()
+                }
+            }
+            denoiseChips[m] = chip
+            denoiseModelRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        }
+        container.addView(denoiseModelRow)
+
+        val (lumaRow, setLuma) = expSliderRow("亮度降噪", "denoise_luma", 0, 100, 35, { "$it%" }) { v, drag ->
+            updateExp(drag) { it.copy(denoise = it.denoise.copy(lumaStrength = v / 100f)) }
+        }
+        val (chromaRow, setChroma) = expSliderRow("色彩降噪", "denoise_chroma", 0, 100, 85, { "$it%" }) { v, drag ->
+            updateExp(drag) { it.copy(denoise = it.denoise.copy(chromaStrength = v / 100f)) }
+        }
+        container.addView(lumaRow)
+        container.addView(chromaRow)
+
+        val srSwitch = CatalogGlassToggle(this, glassEnvironment).apply {
+            text = "AI 超分辨率（仅导出阶段生效）"
+            tag = "superres_enabled"
+            onCheckedChange = { checked ->
+                if (!binding) updateExp(false) { it.copy(superRes = it.superRes.copy(enabled = checked)) }
+                refreshAiUi?.invoke()
+            }
+        }
+        container.addView(srSwitch, LinearLayout.LayoutParams(-1, dp(56)))
+
+        val (srDetailRow, setSrDetail) = expSliderRow("超分细节保留", "superres_detail", 0, 100, 75, { "$it%" }) { v, drag ->
+            if (!binding) {
+                postSettings = postSettings.copy(experimental = postSettings.experimental.copy(superRes = postSettings.experimental.superRes.copy(detail = v / 100f)))
+                if (!drag) persistActiveRecipe(true)
+            }
+        }
+        val srSummaryLabel = label("", 11.5f, EditorPalette.muted).apply {
+            tag = "superres_plan_summary"
+            setPadding(dp(8), 0, dp(8), dp(6))
+        }
+        container.addView(srDetailRow)
+        container.addView(srSummaryLabel)
+
+        val indigoHeader = label("Project Indigo 线性 DNG 色彩模式", 12f, EditorPalette.text).apply {
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val indigoRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(8), 0, dp(8), dp(6)) }
+        val indigoChips = linkedMapOf<IndigoColorMode, TextView>()
+        for (mode in IndigoColorMode.entries) {
+            val chip = label(mode.title, 12f, EditorPalette.text).apply {
+                tag = "indigo_mode_${mode.name}"
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                setOnClickListener {
+                    updateExp(false) { it.copy(indigoColorMode = mode) }
+                    refreshAiUi?.invoke()
+                }
+            }
+            indigoChips[mode] = chip
+            indigoRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        }
+        container.addView(indigoHeader)
+        container.addView(indigoRow)
+
+        val modelMgrBtn = button("外置 AI 模型管理（导入 / 校验 / 清理）", "open_model_manager") {
+            ExperimentalLab.facade.showModelManager(this) { refreshAiUi?.invoke() }
+        }
+        container.addView(modelMgrBtn, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(4) })
+
+        refreshAiUi = {
+            binding = true
+            val exp = postSettings.experimental
+            denoiseSwitch.isChecked = exp.denoise.enabled
+            for ((m, chip) in denoiseChips) {
+                val installed = ExperimentalLab.facade.isDenoiseModelAvailable(this, m)
+                val sel = m == exp.denoise.model
+                chip.text = "${m.displayName}${if (installed) "" else " · 未安装"}"
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(12).toFloat(), 0x33D9B780)
+            }
+            setLuma((exp.denoise.lumaStrength * 100f).roundToInt())
+            setChroma((exp.denoise.chromaStrength * 100f).roundToInt())
+            srSwitch.isChecked = exp.superRes.enabled
+            setSrDetail((exp.superRes.detail * 100f).roundToInt())
+            val w = original?.width ?: 4000
+            val h = original?.height ?: 3000
+            val srReady = ExperimentalLab.facade.isSuperResAvailable(this)
+            srSummaryLabel.text = ExperimentalLab.facade.superResSummary(w, h) + if (srReady) " · 模型已就绪" else " · 未安装模型（将提示）"
+            val isIndigo = sourceUri?.let { ExperimentalLab.facade.isIndigoLinearDng(this, it) } == true
+            indigoHeader.visibility = if (isIndigo) View.VISIBLE else View.GONE
+            indigoRow.visibility = if (isIndigo) View.VISIBLE else View.GONE
+            for ((mode, chip) in indigoChips) {
+                val sel = mode == exp.indigoColorMode
+                chip.setTextColor(if (sel) EditorPalette.background else EditorPalette.text)
+                chip.background = EditorPalette.rounded(if (sel) EditorPalette.accent else EditorPalette.surface, dp(12).toFloat(), 0x33D9B780)
+            }
+            binding = false
+        }
+        refreshAiUi?.invoke()
+        return container
     }
 }

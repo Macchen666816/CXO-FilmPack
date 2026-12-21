@@ -17,11 +17,37 @@ internal class LensGpu private constructor(private val width: Int, private val h
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
     private var surface: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
+    private var halfProgram = 0
+    private var compositeProgram = 0
     private val buffers = IntArray(1)
-    private val textures = IntArray(1)
+    private val textures = IntArray(2)
+    private var halfWidth = 0
+    private var halfHeight = 0
     private var closed = false
     private var rendererName = ""
     private val bytes = width * height * 8
+    private fun compileComputeProgram(source: String, label: String): Int {
+        val shader = GL.glCreateShader(GL.GL_COMPUTE_SHADER)
+        try {
+            GL.glShaderSource(shader, source)
+            GL.glCompileShader(shader)
+            val status = IntArray(1)
+            GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS, status, 0)
+            check(status[0] != 0) { "$label shader: ${GL.glGetShaderInfoLog(shader)}" }
+            val prog = GL.glCreateProgram()
+            GL.glAttachShader(prog, shader)
+            GL.glLinkProgram(prog)
+            GL.glGetProgramiv(prog, GL.GL_LINK_STATUS, status, 0)
+            if (status[0] == 0) {
+                val log = GL.glGetProgramInfoLog(prog)
+                GL.glDeleteProgram(prog)
+                error("$label link: $log")
+            }
+            return prog
+        } finally {
+            GL.glDeleteShader(shader)
+        }
+    }
     private fun initialize(input: ByteBuffer) {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
         check(display != EGL14.EGL_NO_DISPLAY && EGL14.eglInitialize(display, null, 0, null, 0)) { "EGL initialize" }
@@ -44,19 +70,9 @@ internal class LensGpu private constructor(private val width: Int, private val h
             val major = IntArray(1)
             GL.glGetIntegerv(GL.GL_MAJOR_VERSION, major, 0)
             check(major[0] > 3 || major[0] == 3 && minor[0] >= 1) { "OpenGL ES 3.1 required" }
-            val shader = GL.glCreateShader(GL.GL_COMPUTE_SHADER)
-            try {
-                GL.glShaderSource(shader, LENS_SHADER)
-                GL.glCompileShader(shader)
-                val status = IntArray(1)
-                GL.glGetShaderiv(shader, GL.GL_COMPILE_STATUS, status, 0)
-                check(status[0] != 0) { "Lens shader: ${GL.glGetShaderInfoLog(shader)}" }
-                program = GL.glCreateProgram()
-                GL.glAttachShader(program, shader)
-                GL.glLinkProgram(program)
-                GL.glGetProgramiv(program, GL.GL_LINK_STATUS, status, 0)
-                check(status[0] != 0) { "Lens link: ${GL.glGetProgramInfoLog(program)}" }
-            } finally { GL.glDeleteShader(shader) }
+            program = compileComputeProgram(LENS_SHADER, "Lens")
+            halfProgram = runCatching { compileComputeProgram(LENS_HALF_IMAGE_SHADER, "LensHalf") }.getOrDefault(0)
+            compositeProgram = runCatching { compileComputeProgram(LENS_COMPOSITE_SHADER, "LensComposite") }.getOrDefault(0)
             GL.glGenTextures(1, textures, 0)
             GL.glBindTexture(GL.GL_TEXTURE_2D, textures[0])
             for (key in listOf(GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER))
@@ -72,33 +88,109 @@ internal class LensGpu private constructor(private val width: Int, private val h
         }
     }
 
+    private fun ensureHalfTexture(): Pair<Int, Int> {
+        val hw = maxOf(32, width / 2)
+        val hh = maxOf(32, height / 2)
+        if (textures[1] == 0) {
+            val id = IntArray(1)
+            GL.glGenTextures(1, id, 0)
+            textures[1] = id[0]
+            GL.glBindTexture(GL.GL_TEXTURE_2D, textures[1])
+            for (key in listOf(GL.GL_TEXTURE_MIN_FILTER, GL.GL_TEXTURE_MAG_FILTER))
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, key, GL.GL_LINEAR)
+            for (key in listOf(GL.GL_TEXTURE_WRAP_S, GL.GL_TEXTURE_WRAP_T))
+                GL.glTexParameteri(GL.GL_TEXTURE_2D, key, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexStorage2D(GL.GL_TEXTURE_2D, 1, GL.GL_RGBA16F, hw, hh)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, textures[0])
+            halfWidth = hw
+            halfHeight = hh
+        }
+        return halfWidth to halfHeight
+    }
+
+    private fun setBokehUniforms(
+        prog: Int,
+        texW: Int,
+        texH: Int,
+        top: Int,
+        fullHeight: Int,
+        pad: Int,
+        count: Int,
+        orientation: Int,
+        taps: Int,
+        focus: Float,
+        radius: Float,
+        optics: ResolvedOptics,
+    ) {
+        fun loc(name: String) = GL.glGetUniformLocation(prog, name)
+        GL.glUniform2i(loc("sizePx"), texW, texH)
+        GL.glUniform4i(loc("stripe"), top, fullHeight, pad, count)
+        GL.glUniform1i(loc("orientation"), orientation)
+        GL.glUniform1i(loc("taps"), taps)
+        GL.glUniform1f(loc("focusDepth"), focus)
+        GL.glUniform1f(loc("dofWidth"), optics.dofWidth)
+        GL.glUniform1f(loc("maxRadius"), radius)
+        GL.glUniform1f(loc("catEye"), optics.catEye)
+        GL.glUniform1f(loc("swirl"), optics.swirl)
+        GL.glUniform1f(loc("boost"), optics.boost)
+        GL.glUniform1f(loc("chromatic"), optics.chromatic)
+        GL.glUniform1f(loc("blades"), optics.blades)
+        GL.glUniform1f(loc("roundness"), optics.roundness)
+        GL.glUniform1f(loc("ring"), optics.ring)
+    }
+
     fun render(focus: Float, radius: Float, lens: Lens, quick: Boolean, cancelled: () -> Boolean,
                top: Int = 0, fullHeight: Int = height, pad: Int = 0, count: Int = height,
                upload: ByteBuffer? = null, orientation: Int = 1,
+               optics: ResolvedOptics = Optics.resolve(lens),
+               forceHalfResComposite: Boolean = false,
                consume: (java.nio.ShortBuffer) -> Unit) {
         check(!closed)
         current {
             checkCancellation(cancelled)
-            GL.glUseProgram(program)
-            GL.glBindTexture(GL.GL_TEXTURE_2D,textures[0])
-            GL.glBindBufferBase(GL.GL_SHADER_STORAGE_BUFFER,0,buffers[0])
-            fun loc(name:String) = GL.glGetUniformLocation(program,name)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, textures[0])
             if (upload != null) GL.glTexSubImage2D(GL.GL_TEXTURE_2D,0,0,0,width,height,GL.GL_RGBA,GL.GL_FLOAT,upload)
-            GL.glUniform2i(loc("sizePx"),width,height)
-            GL.glUniform4i(loc("stripe"),top,fullHeight,pad,count)
-            GL.glUniform1i(loc("orientation"),orientation)
-            GL.glUniform1i(loc("taps"),if (quick) 20 else 56)
-            GL.glUniform1f(loc("focusDepth"),focus)
-            GL.glUniform1f(loc("maxRadius"),radius)
-            GL.glUniform1f(loc("catEye"),lens.cat)
-            GL.glUniform1f(loc("swirl"),lens.swirl)
-            GL.glUniform1f(loc("boost"),lens.boost)
-            GL.glUniform1f(loc("chromatic"),lens.chromatic)
-            GL.glUniform1f(loc("blades"),lens.blades)
-            GL.glUniform1f(loc("roundness"),lens.roundness)
-            GL.glUniform1f(loc("ring"),lens.ring)
-            GL.glDispatchCompute((width+7)/8,(count+7)/8,1)
-            GL.glMemoryBarrier(GL.GL_BUFFER_UPDATE_BARRIER_BIT or GL.GL_SHADER_STORAGE_BARRIER_BIT)
+            val canHalfRes = halfProgram != 0 && compositeProgram != 0 &&
+                top == 0 && pad == 0 && count == height && fullHeight == height &&
+                (forceHalfResComposite || (quick && maxOf(width, height) in 360..2048))
+            if (canHalfRes) {
+                val (hw, hh) = ensureHalfTexture()
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, textures[0])
+                GL.glUseProgram(halfProgram)
+                GL.glUniform1i(GL.glGetUniformLocation(halfProgram, "scene"), 0)
+                GL.glBindImageTexture(0, textures[1], 0, false, 0, GL.GL_WRITE_ONLY, GL.GL_RGBA16F)
+                setBokehUniforms(halfProgram, hw, hh, 0, hh, 0, hh, orientation, 20, focus, radius * 0.5f, optics)
+                GL.glDispatchCompute((hw + 7) / 8, (hh + 7) / 8, 1)
+                GL.glMemoryBarrier(GL.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GL.GL_TEXTURE_FETCH_BARRIER_BIT)
+
+                GL.glUseProgram(compositeProgram)
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, textures[0])
+                GL.glUniform1i(GL.glGetUniformLocation(compositeProgram, "fullSrcTex"), 0)
+                GL.glActiveTexture(GL.GL_TEXTURE1)
+                GL.glBindTexture(GL.GL_TEXTURE_2D, textures[1])
+                GL.glUniform1i(GL.glGetUniformLocation(compositeProgram, "halfBokehTex"), 1)
+                GL.glBindBufferBase(GL.GL_SHADER_STORAGE_BUFFER, 0, buffers[0])
+                GL.glUniform2i(GL.glGetUniformLocation(compositeProgram, "sizePx"), width, height)
+                GL.glUniform1f(GL.glGetUniformLocation(compositeProgram, "focusDepth"), focus)
+                GL.glUniform1f(GL.glGetUniformLocation(compositeProgram, "dofWidth"), optics.dofWidth)
+                GL.glUniform1f(GL.glGetUniformLocation(compositeProgram, "maxRadius"), radius)
+                GL.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1)
+                GL.glActiveTexture(GL.GL_TEXTURE0)
+                GL.glMemoryBarrier(GL.GL_BUFFER_UPDATE_BARRIER_BIT or GL.GL_SHADER_STORAGE_BARRIER_BIT)
+            } else {
+                GL.glUseProgram(program)
+                GL.glUniform1i(GL.glGetUniformLocation(program, "scene"), 0)
+                GL.glBindBufferBase(GL.GL_SHADER_STORAGE_BUFFER, 0, buffers[0])
+                setBokehUniforms(
+                    program, width, height, top, fullHeight, pad, count, orientation,
+                    if (quick) 20 else 56, focus, radius, optics,
+                )
+                GL.glDispatchCompute((width + 7) / 8, (count + 7) / 8, 1)
+                GL.glMemoryBarrier(GL.GL_BUFFER_UPDATE_BARRIER_BIT or GL.GL_SHADER_STORAGE_BARRIER_BIT)
+            }
             val fence = GL.glFenceSync(GL.GL_SYNC_GPU_COMMANDS_COMPLETE, 0)
             check(fence != 0L) { "GPU fence failed" }
             try {
@@ -140,9 +232,12 @@ internal class LensGpu private constructor(private val width: Int, private val h
         closed = true
         try {
             if (context != EGL14.EGL_NO_CONTEXT && surface != EGL14.EGL_NO_SURFACE) current {
-                GL.glDeleteTextures(1,textures,0)
+                if (textures[0] != 0) GL.glDeleteTextures(1, textures, 0)
+                if (textures[1] != 0) GL.glDeleteTextures(1, textures, 1)
                 GL.glDeleteBuffers(buffers.size, buffers, 0)
                 if (program != 0) GL.glDeleteProgram(program)
+                if (halfProgram != 0) GL.glDeleteProgram(halfProgram)
+                if (compositeProgram != 0) GL.glDeleteProgram(compositeProgram)
             }
         } finally {
             if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)

@@ -205,43 +205,56 @@ class BitmapFilmAdapter(
                 while (left < metadata.outputWidth) {
                     val copyWidth = minOf(tileWidth, metadata.outputWidth - left)
                     val count = copyWidth * copyHeight
-                    var index = 0
-                    var y = 0
-                    while (y < copyHeight) {
-                        var x = 0
-                        while (x < copyWidth) {
-                            val outX = left + x
-                            val outY = top + y
-                            val sourceX = ExifOrientation.sourceX(
-                                source.width, source.height, metadata.exifOrientation, outX, outY,
-                            )
-                            val sourceY = ExifOrientation.sourceY(
-                                source.width, source.height, metadata.exifOrientation, outX, outY,
-                            )
-                            val argb = source.getPixel(sourceX, sourceY)
-                            val a: Int
-                            val rgb = index * 3
-                            if (source.config == Bitmap.Config.RGBA_F16) {
-                                val converted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                    source.getColor(sourceX, sourceY).toSrgb()
-                                } else {
-                                    requireNotNull(legacyF16Reader).read(sourceX, sourceY)
-                                }
-                                a = quantize8(converted.alpha())
-                                sourceRgb[rgb] = quantize16(converted.red()).toShort()
-                                sourceRgb[rgb + 1] = quantize16(converted.green()).toShort()
-                                sourceRgb[rgb + 2] = quantize16(converted.blue()).toShort()
-                            } else {
-                                a = argb ushr 24
-                                sourceRgb[rgb] = (Color.red(argb) * 257).toShort()
-                                sourceRgb[rgb + 1] = (Color.green(argb) * 257).toShort()
-                                sourceRgb[rgb + 2] = (Color.blue(argb) * 257).toShort()
-                            }
-                            alpha[index] = a
-                            index++
-                            x++
+                    if (metadata.exifOrientation == ExifOrientation.NORMAL &&
+                        metadata.config == Bitmap.Config.ARGB_8888) {
+                        // Read the complete tile across JNI once, reusing the output scratch.
+                        source.getPixels(packed, 0, copyWidth, left, top, copyWidth, copyHeight)
+                        for (pixel in 0 until count) {
+                            val argb = packed[pixel]
+                            alpha[pixel] = argb ushr 24
+                            sourceRgb[3*pixel] = (Color.red(argb) * 257).toShort()
+                            sourceRgb[3*pixel+1] = (Color.green(argb) * 257).toShort()
+                            sourceRgb[3*pixel+2] = (Color.blue(argb) * 257).toShort()
                         }
-                        y++
+                    } else {
+                        var index = 0
+                        var y = 0
+                        while (y < copyHeight) {
+                            var x = 0
+                            while (x < copyWidth) {
+                                val outX = left + x
+                                val outY = top + y
+                                val sourceX = ExifOrientation.sourceX(
+                                    source.width, source.height, metadata.exifOrientation, outX, outY,
+                                )
+                                val sourceY = ExifOrientation.sourceY(
+                                    source.width, source.height, metadata.exifOrientation, outX, outY,
+                                )
+                                val argb = source.getPixel(sourceX, sourceY)
+                                val a: Int
+                                val rgb = index * 3
+                                if (source.config == Bitmap.Config.RGBA_F16) {
+                                    val converted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                        source.getColor(sourceX, sourceY).toSrgb()
+                                    } else {
+                                        requireNotNull(legacyF16Reader).read(sourceX, sourceY)
+                                    }
+                                    a = quantize8(converted.alpha())
+                                    sourceRgb[rgb] = quantize16(converted.red()).toShort()
+                                    sourceRgb[rgb + 1] = quantize16(converted.green()).toShort()
+                                    sourceRgb[rgb + 2] = quantize16(converted.blue()).toShort()
+                                } else {
+                                    a = argb ushr 24
+                                    sourceRgb[rgb] = (Color.red(argb) * 257).toShort()
+                                    sourceRgb[rgb + 1] = (Color.green(argb) * 257).toShort()
+                                    sourceRgb[rgb + 2] = (Color.blue(argb) * 257).toShort()
+                                }
+                                alpha[index] = a
+                                index++
+                                x++
+                            }
+                            y++
+                        }
                     }
                     transform.apply(sourceRgb, destinationRgb, count, left, top, copyWidth)
                     var i = 0

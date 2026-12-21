@@ -20,11 +20,55 @@ internal enum class Lens(
     STANDARD("标准", 0.12f, 0.0f, 0.30f, 0.08f, 7.0f, 0.25f, 0.0f),
 }
 
+internal data class ResolvedOptics(
+    val lens: Lens,
+    val dofWidth: Float,
+    val catEye: Float,
+    val swirl: Float,
+    val boost: Float,
+    val chromatic: Float,
+    val blades: Float,
+    val roundness: Float,
+    val ring: Float,
+)
+
 internal object Optics {
     const val MIN_APERTURE: Float = 0.95f
     const val MAX_APERTURE: Float = 8.0f
     const val MAX_RADIUS_PX: Float = 96.0f
     const val MIN_RENDER_RADIUS_PX: Float = 0.8f
+    const val DEFAULT_DOF_WIDTH: Float = 0.14f
+    const val MIN_DOF_WIDTH: Float = 0.02f
+    const val MAX_DOF_WIDTH: Float = 0.45f
+
+    fun resolve(lens: Lens, recipe: LensRecipe? = null): ResolvedOptics {
+        val clamped = recipe?.clamped()
+        return ResolvedOptics(
+            lens = lens,
+            dofWidth = clamped?.dofWidth ?: DEFAULT_DOF_WIDTH,
+            catEye = clamped?.catEye ?: lens.cat,
+            swirl = clamped?.swirl ?: lens.swirl,
+            boost = clamped?.highlightBoost ?: lens.boost,
+            chromatic = clamped?.chromatic ?: lens.chromatic,
+            blades = lens.blades,
+            roundness = lens.roundness,
+            ring = lens.ring,
+        )
+    }
+
+    fun resolve(recipe: LensRecipe): ResolvedOptics {
+        val lens = Lens.entries.firstOrNull { it.name == recipe.profile } ?: Lens.SUMMILUX_50
+        return resolve(lens, recipe)
+    }
+
+    fun cocRadius(depth: Float, focusDepth: Float, dofWidth: Float = DEFAULT_DOF_WIDTH, maxRadiusPx: Float): Float {
+        val w = if (dofWidth.isFinite()) dofWidth.coerceIn(MIN_DOF_WIDTH, MAX_DOF_WIDTH) else DEFAULT_DOF_WIDTH
+        val dist = abs(depth - focusDepth)
+        val halfDof = w * 0.5f
+        val raw = ((dist - halfDof) / max(0.08f, 1.0f - halfDof)).coerceIn(0.0f, 1.0f)
+        val ramp = raw * raw * (3.0f - 2.0f * raw)
+        return ramp * maxRadiusPx
+    }
 
     fun apertureStrength(f: Float): Float {
         val apertureClamped = if (f.isNaN()) MIN_APERTURE else f.coerceIn(MIN_APERTURE, MAX_APERTURE)
@@ -78,4 +122,3 @@ internal object Optics {
         return samples[4]
     }
 }
-

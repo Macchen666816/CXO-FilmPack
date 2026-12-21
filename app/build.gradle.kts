@@ -110,9 +110,11 @@ val rawBenchmark = providers.gradleProperty("cxoRawBenchmark").orNull == "true"
 val rawOpenMp = providers.gradleProperty("cxoRawOpenMp").orNull?.toBooleanStrict() ?: rawBenchmark
 
 val depthLab = providers.gradleProperty("cxoDepthLab").orNull?.let { file(it) }
+val stableDepth = depthLab ?: gradle.gradleUserHomeDir.resolve("cxo-depth")
 
 android {
     namespace = "dev.cxo.filmpack.app"
+    androidResources.noCompress += "onnx"
     buildFeatures { compose = true; buildConfig = true }
     compileSdk = 37
     ndkVersion = "30.0.16248370"
@@ -179,6 +181,7 @@ android {
             isMinifyEnabled = false
             matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("cxoRelease")
+            externalNativeBuild.cmake.arguments += "-DCXO_RAW_OPENMP=ON"
         }
     }
     sourceSets.getByName("performance").manifest.srcFile("src/debug/AndroidManifest.xml")
@@ -198,12 +201,19 @@ androidComponents.onVariants { variant ->
         variant.outputs.forEach { it.versionName.set("1.1.0-rawbench") }
     }
     if (variant.buildType == "performance") {
-        variant.outputs.forEach { it.versionName.set("1.1.0-perf") }
+        variant.outputs.forEach { output ->
+            if (depthLab != null) {
+                output.versionCode.set(36)
+                output.versionName.set("1.2.0")
+            } else {
+                output.versionName.set("1.1.0-perf")
+            }
+        }
     }
     if (variant.buildType == "stable") {
         variant.outputs.forEach { output ->
-            output.versionCode.set(35)
-            output.versionName.set("1.1.0")
+            output.versionCode.set(36)
+            output.versionName.set("1.2.0")
         }
     }
     variant.sources.assets?.addGeneratedSourceDirectory(stageProductFilmAssets) { it.assetsDirectory }
@@ -216,25 +226,39 @@ dependencies {
     implementation(project(":android-adapter"))
 }
 
-// The model and runtime are local inputs only for the opt-in performance build.
+// Stable always ships the depth pipeline. Performance can also run without it.
 for (type in listOf("debug", "stable", "release", "performance")) {
     val source = android.sourceSets.getByName(type)
-    if (type == "performance" && depthLab != null) {
-        source.kotlin.srcDirs("src/depthLab/kotlin", "src/depthCommon/kotlin")
-        val stageDepth = tasks.register<StageProductFilmAssets>("stageDepthModel") {
-            from(depthLab.resolve("proxy.onnx"))
-            assetsDirectory.set(layout.buildDirectory.dir("depthLabAssets"))
-            into(assetsDirectory)
-        }
-        androidComponents.onVariants(androidComponents.selector().withBuildType("performance")) { variant ->
-            variant.sources.assets?.addGeneratedSourceDirectory(stageDepth) { it.assetsDirectory }
-        }
-        dependencies.add("performanceImplementation", files(depthLab.resolve("ort.aar")))
-    } else source.kotlin.srcDir("src/noDepth/kotlin")
+    val inputsDir = when (type) {
+        "stable" -> stableDepth
+        "performance" -> depthLab
+        else -> null
+    }
+    if (inputsDir == null) {
+        source.kotlin.srcDir("src/noDepth/kotlin")
+        continue
+    }
+    source.kotlin.srcDirs("src/depthLab/kotlin", "src/depthCommon/kotlin")
+    val models = listOf(
+        "proxy", "body_pose", "person_seg", "face_landmarks", "face_parsing_512",
+        "skin_retouch_512", "sr_x2_512", "drunet_rgb_512", "nafnet_rgb_512",
+    ).map { inputsDir.resolve("$it.onnx") }
+    val stageDepth = tasks.register<StageProductFilmAssets>("stageDepthModelFor$type") {
+        models.forEach { inputs.file(it) }
+        from(models)
+        assetsDirectory.set(layout.buildDirectory.dir("depthLabAssets/$type"))
+        into(assetsDirectory)
+    }
+    androidComponents.onVariants(androidComponents.selector().withBuildType(type)) { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(stageDepth) { it.assetsDirectory }
+    }
+    dependencies.add("${type}Implementation", files(inputsDir.resolve("ort.aar")))
 }
 
 val testAar = providers.gradleProperty("cxoDepthTestAar").orNull
-if (testAar != null || (depthLab != null && android.testBuildType == "performance")) {
+if (android.testBuildType == "stable") {
+    android.sourceSets.getByName("androidTest").kotlin.srcDirs("src/depthTest/kotlin", "src/depthLabTest/kotlin")
+} else if (testAar != null || (depthLab != null && android.testBuildType == "performance")) {
     require(android.testBuildType == "performance")
     val tests = android.sourceSets.getByName("androidTest")
     tests.kotlin.srcDir("src/depthTest/kotlin")

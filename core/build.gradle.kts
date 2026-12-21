@@ -640,3 +640,25 @@ val verifyDngColorStage = tasks.register<JavaExec>("verifyDngColorStage") {
     args("/Users/chenyixuan/ReverseWork/DxOFilmPack/evidence/apple-proraw-native-20261106")
 }
 tasks.named("check") { dependsOn(verifyDngColorStage) }
+
+val verifyPerspectiveMath = tasks.register<JavaExec>("verifyPerspectiveMath") {
+    dependsOn(verification.classesTaskName)
+    classpath = verification.runtimeClasspath
+    mainClass.set("dev.cxo.filmpack.core.PerspectiveMathVerificationKt")
+}
+
+val verifySuperResPlan = tasks.register<JavaExec>("verifySuperResPlan") {
+    dependsOn(verification.classesTaskName)
+    classpath = verification.runtimeClasspath
+    mainClass.set("dev.cxo.filmpack.core.SuperResPlanVerificationKt")
+}
+
+val verifyNoiseAndBokehMath = tasks.register<JavaExec>("verifyNoiseAndBokehMath") {
+    dependsOn(verification.classesTaskName)
+    classpath = verification.runtimeClasspath
+    mainClass.set("dev.cxo.filmpack.core.NoiseAndBokehMathVerificationKt")
+}
+
+tasks.named("check") {
+    dependsOn(verifyPerspectiveMath, verifySuperResPlan, verifyNoiseAndBokehMath)
+}

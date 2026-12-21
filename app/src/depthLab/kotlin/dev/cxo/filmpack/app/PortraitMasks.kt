@@ -3,7 +3,56 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+internal data class PortraitMaskPlane(
+    val width: Int,
+    val height: Int,
+    val bytes: ByteArray,
+    val isAccurate: Boolean = true,
+)
+
 internal object PortraitMasks {
+
+    fun maskSize(frameWidth: Int, frameHeight: Int, maxEdge: Int = 512): Pair<Int, Int> {
+        val longest = max(1, max(frameWidth, frameHeight))
+        val scale = min(1.0, maxEdge.toDouble() / longest.toDouble())
+        val mw = max(64, (frameWidth * scale).roundToInt())
+        val mh = max(64, (frameHeight * scale).roundToInt())
+        return mw to mh
+    }
+
+    fun resample(src: PortraitMaskPlane, w: Int, h: Int): ByteArray =
+        resample(src.bytes, src.width, src.height, w, h)
+
+    fun blur(src: PortraitMaskPlane, r: Int): PortraitMaskPlane =
+        PortraitMaskPlane(
+            width = src.width,
+            height = src.height,
+            bytes = blur(src.bytes, src.width, src.height, r),
+            isAccurate = src.isAccurate,
+        )
+
+    fun packRgba(
+        width: Int,
+        height: Int,
+        r: ByteArray,
+        g: ByteArray,
+        b: ByteArray,
+        a: ByteArray,
+    ): ByteArray {
+        val count = width * height
+        require(r.size == count && g.size == count && b.size == count && a.size == count) {
+            "Mask channel plane sizes must all equal $count"
+        }
+        val rgba = ByteArray(count * 4)
+        for (i in 0 until count) {
+            val o = i * 4
+            rgba[o] = r[i]
+            rgba[o + 1] = g[i]
+            rgba[o + 2] = b[i]
+            rgba[o + 3] = a[i]
+        }
+        return rgba
+    }
 
     private fun Byte.u8(): Int = toInt() and 0xFF
 
@@ -102,4 +151,3 @@ internal object PortraitMasks {
         return dst
     }
 }
-

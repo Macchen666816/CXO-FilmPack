@@ -23,7 +23,7 @@ target_compile_definitions(cxo_dng_sdk PUBLIC qAndroid=1 qMacOS=0 qWinOS=0 qLinu
     qDNGThreadSafe=1 qDNGValidate=0 qDNGValidateTarget=0 qDNGUseStdInt=1)
 target_compile_options(cxo_dng_sdk PRIVATE -O3 -Wno-multichar -ffunction-sections -fdata-sections)
 target_link_libraries(cxo_dng_sdk PUBLIC z)
-add_library(cxo_raw SHARED raw_bridge.cpp apple_proraw_bridge.cpp)
+add_library(cxo_raw SHARED raw_bridge.cpp apple_proraw_bridge.cpp indigo_dng_bridge.cpp)
 target_compile_features(cxo_raw PRIVATE cxx_std_17)
 target_compile_options(cxo_raw PRIVATE -O3 -Wall -Wextra -Werror)
 target_link_options(cxo_raw PRIVATE -Wl,-z,max-page-size=16384)

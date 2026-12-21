@@ -2,29 +2,25 @@ package dev.cxo.filmpack.app
 
 // Android GLSL port of alfred8huang/CXO-FilmPack-IOS 451bdcc LensBokeh.metal.
 // A full preview texture replaces the tiled Metal buffers. All distances are in output pixels.
-internal const val LENS_SHADER = """#version 310 es
+private const val LENS_SHADER_BODY = """
 precision highp float;
 precision highp int;
 layout(local_size_x=8,local_size_y=8) in;
 uniform highp sampler2D scene;
-layout(std430,binding=0) writeonly buffer Result { uint pixels[]; };
 uniform ivec2 sizePx;
-uniform float focusDepth, maxRadius, catEye, swirl, boost, chromatic, blades, roundness, ring;
+uniform float focusDepth, dofWidth, maxRadius, catEye, swirl, boost, chromatic, blades, roundness, ring;
 uniform int taps;
 uniform ivec4 stripe;
 uniform int orientation;
 float coc(float z) {
-    return maxRadius * smoothstep(0.07,1.0,abs(z-focusDepth));
+    float dist=abs(z-focusDepth);
+    float halfDof=dofWidth*0.5;
+    float raw=clamp((dist-halfDof)/max(0.08,1.0-halfDof),0.0,1.0);
+    return maxRadius*smoothstep(0.0,1.0,raw);
 }
 float hdr(vec3 c) {
     float luma=dot(c,vec3(.2126,.7152,.0722));
     return 1.0+boost*3.8*pow(max(0.0,luma-.30),1.65);
-}
-void storePixel(ivec2 p,vec3 rgb) {
-    uvec3 code=uvec3(round(clamp(rgb,0.0,1.0)*65535.0));
-    int k=(p.y*sizePx.x+p.x)*2;
-    pixels[k]=code.r|(code.g<<16);
-    pixels[k+1]=code.b;
 }
 void main() {
     ivec2 p=ivec2(gl_GlobalInvocationID.xy);
@@ -33,7 +29,7 @@ void main() {
     vec2 uv=(vec2(p+ivec2(0,stripe.z))+.5)/size;
     vec4 center=textureLod(scene,uv,0.0);
     float radius=coc(center.a);
-    if(maxRadius<.75){ storePixel(p,center.rgb); return; }
+    if(maxRadius<.75){ storePixel(p,center.rgb,center.a); return; }
     vec2 fullSize=vec2(sizePx.x,stripe.y);
     vec2 pos=2.0*(vec2(p+ivec2(0,stripe.x))+.5)-fullSize;
     float r=clamp(length(pos)/length(fullSize),0.0,1.0);
@@ -82,6 +78,61 @@ void main() {
         sum+=s.rgb*w;
         weights+=w;
     }
-    storePixel(p,sum/weights);
+    storePixel(p,sum/weights,center.a);
+}
+"""
+
+internal const val LENS_SHADER = """#version 310 es
+layout(std430,binding=0) writeonly buffer Result { uint pixels[]; };
+void storePixel(ivec2 p,vec3 rgb,float depth);
+""" + LENS_SHADER_BODY + """
+void storePixel(ivec2 p,vec3 rgb,float depth) {
+    uvec3 code=uvec3(round(clamp(rgb,0.0,1.0)*65535.0));
+    int k=(p.y*sizePx.x+p.x)*2;
+    pixels[k]=code.r|(code.g<<16);
+    pixels[k+1]=code.b;
+}
+"""
+
+internal const val LENS_HALF_IMAGE_SHADER = """#version 310 es
+layout(rgba16f,binding=0) writeonly uniform highp image2D halfOut;
+void storePixel(ivec2 p,vec3 rgb,float depth);
+""" + LENS_SHADER_BODY + """
+void storePixel(ivec2 p,vec3 rgb,float depth) {
+    imageStore(halfOut,p,vec4(max(rgb,vec3(0.0)),depth));
+}
+"""
+
+internal const val LENS_COMPOSITE_SHADER = """#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=8,local_size_y=8) in;
+uniform highp sampler2D fullSrcTex;
+uniform highp sampler2D halfBokehTex;
+layout(std430,binding=0) writeonly buffer Result { uint pixels[]; };
+uniform ivec2 sizePx;
+uniform float focusDepth, dofWidth, maxRadius;
+float coc(float z) {
+    float dist=abs(z-focusDepth);
+    float halfDof=dofWidth*0.5;
+    float raw=clamp((dist-halfDof)/max(0.08,1.0-halfDof),0.0,1.0);
+    return maxRadius*smoothstep(0.0,1.0,raw);
+}
+void storePixel(ivec2 p,vec3 rgb) {
+    uvec3 code=uvec3(round(clamp(rgb,0.0,1.0)*65535.0));
+    int k=(p.y*sizePx.x+p.x)*2;
+    pixels[k]=code.r|(code.g<<16);
+    pixels[k+1]=code.b;
+}
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(p.x>=sizePx.x || p.y>=sizePx.y) return;
+    vec2 uv=(vec2(p)+0.5)/vec2(sizePx);
+    vec4 sharp=textureLod(fullSrcTex,uv,0.0);
+    vec4 blurred=textureLod(halfBokehTex,uv,0.0);
+    float cCoC=coc(sharp.a);
+    float blend=smoothstep(0.6,2.5,cCoC);
+    vec3 outRGB=mix(sharp.rgb,blurred.rgb,blend);
+    storePixel(p,max(outRGB,vec3(0.0)));
 }
 """

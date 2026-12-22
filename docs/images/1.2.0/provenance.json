@@ -80,6 +80,37 @@
       "file": "DSC_3271.NEF-KodakTriX400.jpg",
       "capture_png_sha256": "26e7c1c7fefd1c11410c91fac232f5943eb23aece17eae30070ae938f45443f0",
       "sha256": "3c3664d32ef24ffd3d3e43e40d10b6807d6ede9d466d56f5e95af907a8b520f3"
+    },
+    {
+      "file": "depth-person.jpg",
+      "capture_png_sha256": "9df4118f0e53ead693457d31d469076130660f4272031d945ac08ae68665ce1d",
+      "sha256": "e4fc2308cab193eb4cb7d882e4f476e5c9d27151a004c491196e9ba7bff5ce02"
+    },
+    {
+      "file": "depth-car.jpg",
+      "capture_png_sha256": "3311d7e3010706c3b4dd10e4b56fb58b837c3981250ee07fa0a6b5e9d50cc933",
+      "sha256": "269c0921f3032bd5eae46c326f722b7b55dd30808143631a875d524fd1bddbc6"
     }
-  ]
+  ],
+  "depthComparison": {
+    "capture": "ReadmeRawCaptureTest.testDepthComparison",
+    "source": "P1176257.RW2",
+    "film": "KodakPortra400",
+    "intensity": 100,
+    "grain": false,
+    "baseline": "P1176257.RW2-KodakPortra400.jpg",
+    "profile": "SUMMILUX_50",
+    "aperture": 2.8,
+    "dofWidth": 0.14,
+    "focusXY": {
+      "depth-person.jpg": [
+        0.71,
+        0.54
+      ],
+      "depth-car.jpg": [
+        0.18,
+        0.7
+      ]
+    }
+  }
 }

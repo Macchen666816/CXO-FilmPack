@@ -24,6 +24,14 @@ Develop a camera RAW file, adjust exposure and white balance, then choose a film
 
 Film, depth and portrait controls on the same Panasonic RAW file. Captured on a Pixel 7 emulator with depth and portrait effects switched off.
 
+## Choose focus after the shot
+
+| Depth off | Focus on the person | Focus on the car |
+| :---: | :---: | :---: |
+| [![Depth off](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg)](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg) | [![Focus on the person](docs/images/1.2.0/depth-person.jpg)](docs/images/1.2.0/depth-person.jpg) | [![Focus on the car](docs/images/1.2.0/depth-car.jpg)](docs/images/1.2.0/depth-car.jpg) |
+
+The same Panasonic RAW and Kodak Portra 400 look in all three previews. The last two use the simulated Summilux 50 at f/2.8. Only the focus point changes. Open the images to compare the figure with the rear wheel at lower left.
+
 ## One frame, three films
 
 | Base rendering | Kodak Portra 400 | Fujifilm Velvia 50 | Kodak Tri-X 400 |

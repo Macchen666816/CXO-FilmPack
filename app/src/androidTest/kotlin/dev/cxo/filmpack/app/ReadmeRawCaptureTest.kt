@@ -4,11 +4,41 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import dev.cxo.filmpack.app.post.PostEditingSettings
 import java.io.File
 
 /** Opt-in documentation capture from real RAW files staged by the owner. */
 @Suppress("DEPRECATION")
 class ReadmeRawCaptureTest : android.test.ActivityInstrumentationTestCase2<MainActivity>(MainActivity::class.java) {
+    fun testDepthComparison() {
+        val context = instrumentation.targetContext
+        val out = File(context.getExternalFilesDir(null), "readme-depth").apply { mkdirs() }
+        val source = File.createTempFile("depth-", ".RW2", context.cacheDir)
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
+                "cat /data/local/tmp/P1176257.RW2"
+            )).use { input -> source.outputStream().use { input.copyTo(it) } }
+            PhotoProcessor(context).use { engine ->
+                val uri = Uri.fromFile(source)
+                val base = engine.decodePreview(uri, 1600)
+                try {
+                    val film = engine.films.single { it.token == "KodakPortra400" }
+                    val lens = LensRecipe("SUMMILUX_50", 2.8f, .71f, .54f)
+                    val settings = listOf("off" to null, "person" to lens, "car" to lens.copy(x = .18f, y = .7f))
+                    for ((label, recipe) in settings) {
+                        val frame = engine.render(base, film, {}, { false }, rawUri = uri,
+                            post = PostEditingSettings(lens = recipe))
+                        try {
+                            File(out, "$label.png").outputStream().use {
+                                check(frame.compress(Bitmap.CompressFormat.PNG, 100, it))
+                            }
+                        } finally { frame.recycle() }
+                    }
+                } finally { base.recycle() }
+            }
+        } finally { source.delete() }
+    }
+
     fun testCaptureDocumentationImages() {
         val editor = activity
         val context = instrumentation.targetContext

@@ -24,6 +24,14 @@
 
 同一张 Panasonic RAW 在胶片、虚化和人像面板中的实际界面。截图来自 Pixel 7 模拟器，虚化和人像开关尚未开启。
 
+## 拍完再选焦点
+
+| 关闭虚化 | 对焦人物 | 对焦车身 |
+| :---: | :---: | :---: |
+| [![关闭虚化](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg)](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg) | [![对焦人物](docs/images/1.2.0/depth-person.jpg)](docs/images/1.2.0/depth-person.jpg) | [![对焦车身](docs/images/1.2.0/depth-car.jpg)](docs/images/1.2.0/depth-car.jpg) |
+
+同一张 Panasonic RAW，同一款 Kodak Portra 400。后两张都用 Summilux 50 模拟镜头、虚拟光圈 f/2.8，只改变对焦点。点开大图，比较人物轮廓和左下角的后轮。
+
 ## 同一张 RAW，三种胶片
 
 | 基础显影 | Kodak Portra 400 | Fujifilm Velvia 50 | Kodak Tri-X 400 |

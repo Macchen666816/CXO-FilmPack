@@ -4,7 +4,7 @@
 
 ### 从 RAW 开始，把照片留在胶片里。
 
-RAW 显影 · 胶片色彩 · 颗粒 · 后处理
+153 种胶片与风格　·　99 种颗粒　·　人像与景深
 
 [![Android](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?label=Android&color=729678)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
 [![iOS / iPadOS](https://img.shields.io/github/v/release/alfred8huang/CXO-FilmPack-IOS?label=iOS%20%2F%20iPadOS&color=b89965)](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)
@@ -14,128 +14,54 @@ RAW 显影 · 胶片色彩 · 颗粒 · 后处理
 
 </div>
 
-本仓库维护 Android 版。iPhone 和 iPad 版由 [@alfred8huang](https://github.com/alfred8huang/CXO-FilmPack-IOS) 独立维护。以下示例、版本记录与构建说明适用于 Android。
+从相机 RAW 开始，先调曝光和白平衡，再挑胶片、加颗粒。拍完想让背景再柔一点，可以点选主体，拖动虚拟光圈。整组照片调成同一风格后，还能逐张微调再批量导出。
 
-在 Android 上给照片加入胶片色彩与颗粒。从相机 RAW 开始显影，也可以直接编辑 JPEG、PNG 和 HEIC。照片在设备上处理，无需上传。
+## 1.2.0 的编辑器
 
-**1.2.0 · 人像与景深**　点选对焦、调节虚拟光圈、精修人像，裁切和透视分栏操作。交互调色加入 GPU 加速，重新打开照片可先看上次的预览。
+<a href="docs/images/1.2.0/film.jpg"><img src="docs/images/1.2.0/film.jpg" width="31%" alt="胶片选择"></a>
+<a href="docs/images/1.2.0/depth.jpg"><img src="docs/images/1.2.0/depth.jpg" width="31%" alt="虚拟光圈"></a>
+<a href="docs/images/1.2.0/portrait.jpg"><img src="docs/images/1.2.0/portrait.jpg" width="31%" alt="人像精修"></a>
 
-[版本更新](docs/releases/1.2.0.md) · [1.1.0 K40 真机验收](docs/1.1.0-k40-validation.md) · [个人网站](https://chenji.art/works/cxo-filmpack)
+同一张 Panasonic RAW 在胶片、虚化和人像面板中的实际界面。截图来自 Pixel 7 模拟器，虚化和人像开关尚未开启。
 
-## RAW 效果展示
+## 同一张 RAW，三种胶片
 
-以下保留 **1.0.1** 的实际 RAW 渲染示例，展示同一张 RAW 的 **Original、Kodak Portra 400、Kodak Elite Color 400**；胶片强度为 100，未额外添加颗粒或后处理。1.1.0 的工作台截图见下方，使用 ARM64 模拟器打开实际 S9 RAW。
+| 基础显影 | Kodak Portra 400 | Fujifilm Velvia 50 | Kodak Tri-X 400 |
+| :---: | :---: | :---: | :---: |
+| [![P1176257.RW2 · original](docs/images/1.2.0/P1176257.RW2-original.jpg)](docs/images/1.2.0/P1176257.RW2-original.jpg) | [![P1176257.RW2 · KodakPortra400](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg)](docs/images/1.2.0/P1176257.RW2-KodakPortra400.jpg) | [![P1176257.RW2 · FujiVelvia50](docs/images/1.2.0/P1176257.RW2-FujiVelvia50.jpg)](docs/images/1.2.0/P1176257.RW2-FujiVelvia50.jpg) | [![P1176257.RW2 · KodakTriX400](docs/images/1.2.0/P1176257.RW2-KodakTriX400.jpg)](docs/images/1.2.0/P1176257.RW2-KodakTriX400.jpg) |
+| [![DSC07319.ARW · original](docs/images/1.2.0/DSC07319.ARW-original.jpg)](docs/images/1.2.0/DSC07319.ARW-original.jpg) | [![DSC07319.ARW · KodakPortra400](docs/images/1.2.0/DSC07319.ARW-KodakPortra400.jpg)](docs/images/1.2.0/DSC07319.ARW-KodakPortra400.jpg) | [![DSC07319.ARW · FujiVelvia50](docs/images/1.2.0/DSC07319.ARW-FujiVelvia50.jpg)](docs/images/1.2.0/DSC07319.ARW-FujiVelvia50.jpg) | [![DSC07319.ARW · KodakTriX400](docs/images/1.2.0/DSC07319.ARW-KodakTriX400.jpg)](docs/images/1.2.0/DSC07319.ARW-KodakTriX400.jpg) |
+| [![DSC_3271.NEF · original](docs/images/1.2.0/DSC_3271.NEF-original.jpg)](docs/images/1.2.0/DSC_3271.NEF-original.jpg) | [![DSC_3271.NEF · KodakPortra400](docs/images/1.2.0/DSC_3271.NEF-KodakPortra400.jpg)](docs/images/1.2.0/DSC_3271.NEF-KodakPortra400.jpg) | [![DSC_3271.NEF · FujiVelvia50](docs/images/1.2.0/DSC_3271.NEF-FujiVelvia50.jpg)](docs/images/1.2.0/DSC_3271.NEF-FujiVelvia50.jpg) | [![DSC_3271.NEF · KodakTriX400](docs/images/1.2.0/DSC_3271.NEF-KodakTriX400.jpg)](docs/images/1.2.0/DSC_3271.NEF-KodakTriX400.jpg) |
 
-### Panasonic RAW · P1176257.RW2
+从上到下是 Panasonic RW2、Sony ARW 和 Nikon NEF。试着对比车身的蓝色、夜景里的灯光和逆光下的草叶。点图可放大。
 
-![RAW 风光：Original、Portra 400、Elite Color 400](docs/images/raw-landscape.jpg)
+这组预览由 Android 1.2.0 正式包直接渲染。第一列为未套胶片的 RAW 显影结果，其余三列胶片强度均为 100，未加颗粒或额外调色。[样片与渲染记录](docs/images/1.2.0/provenance.json)
 
-### Nikon RAW · DSC_3271.NEF
+## 从导入到导出
 
-![Nikon RAW：Original、Portra 400、Elite Color 400](docs/images/raw-city.jpg)
+- **显影与调色**　曝光、白平衡和曲线在胶片之前生效。胶片强度可调至 0–200，归零后仍保留独立调色和颗粒。按住画面可对比原图。
+- **景深与人像**　点选对焦、调整虚拟光圈，分别微调皮肤、五官和身形。裁切与透视分栏，虚化设置会随配方保存。
+- **预览**　支持的设备会用 GPU 加速交互调色，松手后更新精细预览。编辑器「…」中可调整、关闭或清除预览缓存，默认上限 1 GiB。
+- **批量处理**　从相册或文件中多选，复制整套配方或只同步部分调整。每张照片保留独立设置。请保留原图和读取权限，图库只记录位置、缩略图和配方。
+- **输出**　支持相机 Bayer RAW 降噪、2× 超分、水印与接触印样。可导出 JPEG 或无压缩 RGB8 TIFF，均为 SDR sRGB。大图降噪和放大较耗时。
 
-### Sony RAW · DSC07319.ARW
+## 安装与兼容性
 
-![Sony RAW：Original、Portra 400、Elite Color 400](docs/images/raw-sony.jpg)
+**Android 8.0 及以上**　在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/latest) 下载 APK 即可。1.2.0 约 778 MiB，颗粒和九个模型均已内置，正式签名版可直接覆盖升级。iPhone 和 iPad 版由 [@alfred8huang](https://github.com/alfred8huang/CXO-FilmPack-IOS#readme) 独立维护，IPA 签名安装请看对应项目。
 
-### 编辑界面
-
-<p align="center">
-  <img src="docs/images/workbench-1.1.0.jpg" width="360" alt="CXO FilmPack 1.1.0：实际 RAW 照片、分组调整与预览直方图">
-</p>
-
-## 可以做什么
-
-- **图库与批量**：从相册或文件选择多张照片，每张独立保存设置；复制、粘贴或同步配方，按各图设置批量导出。
-- **胶片色彩**：153 项胶片与风格，支持搜索、收藏、横向切换和 0–200 强度调整；0 为无胶片效果，独立调整与颗粒仍然保留。
-- **RAW 显影**：保留相机线性数据，结合机身标定、白平衡、色彩矩阵与 RAW 胶片曲线处理。
-- **Apple ProRAW**：使用 DNG 内嵌 profile，进入独立的线性显影路径，再接 RAW 胶片核心。
-- **颗粒与调色**：99 种内置颗粒；曝光、白平衡、色彩与曲线在胶片之前处理，边缘效果留在输出末端。后处理面板按光效、颜色、曲线和边缘分组。
-- **预览与比较**：调整时快速预览，松手后生成精确终帧；按住比较原图、捏合缩放、双击复位，未缩放时左右滑动切图，可显示预览直方图。
-- **保存**：JPEG（质量 1–100）或无压缩 RGB8 TIFF，可保留原尺寸或缩小输出；Android 10+ 可直接保存到系统相册，也可选择文件目录。
-
-照片在设备上处理，不需要上传到服务器。
-
-## 安装
-
-| 平台 | 维护者 | 源码 | 最新版本 |
-| --- | --- | --- | --- |
-| Android 8.0+ | [Macchen666816](https://github.com/Macchen666816) | [Android](https://github.com/Macchen666816/CXO-FilmPack) | [APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest) |
-| iOS / iPadOS | [alfred8huang](https://github.com/alfred8huang) | [iOS Fork](https://github.com/alfred8huang/CXO-FilmPack-IOS) | [IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest) |
-
-iPhone 与 iPad 用户请按 [iOS 项目说明](https://github.com/alfred8huang/CXO-FilmPack-IOS#readme) 签名安装 IPA。两端独立发布，功能与系统要求以各自版本为准。
-
-### Android · [GitHub Issues](https://github.com/Macchen666816/CXO-FilmPack/issues)
-
-在 [Releases](https://github.com/Macchen666816/CXO-FilmPack/releases/tag/v1.2.0) 下载 **CXO-FilmPack-1.2.0.apk**，允许安装来自该来源的应用后打开。已安装正式签名版的用户可直接覆盖升级，保留应用数据。
-
-APK 已内置颗粒资源，日常使用无需另装资源包。图库记录原图位置和编辑配方，原文件需保留在授权位置；它不会复制或备份原图。
-
-建议在内存和存储空间充足时处理高像素 RAW。首次解码通常比后续切换胶片耗时，底部会显示处理进度、耗时和错误信息。
-
-## 格式与兼容性
-
-| 输入 | 支持情况 |
+| 输入 | 支持范围 |
 | --- | --- |
-| JPEG / PNG | 直接进入照片编辑流程 |
-| 相机 RAW | 需要 LibRaw 支持该文件模式，并具有对应机身和胶片适配规则 |
-| Apple ProRAW | 已验证 iPhone 15 Pro Max 的三通道 Linear DNG；当前不支持 JPEG XL、HueSat/Look 表及三光源 profile |
-| HEIC | Android 9.0 及以上尝试系统解码，内部转换为 8 位 sRGB JPEG 后处理 |
+| JPEG、PNG、HEIC | HEIC 需 Android 9+ 和系统解码支持，转为 8 位 sRGB JPEG 处理 |
+| 相机 RAW | 同时取决于 LibRaw 解码、文件模式、机身标定和胶片适配。实拍验证包括 Panasonic S1RII、S9、Sony A7 IV、Nikon Z6 II |
+| Apple ProRAW | 使用 DNG 内嵌配置进行线性显影。已验证 iPhone 15 Pro Max 三通道 Linear DNG，暂不支持 JPEG XL、HueSat/Look 表和三光源配置 |
+| Project Indigo | 提供线性 DNG 色彩模式，文件兼容性与普通相机 RAW 分开判断 |
 
-已进行实拍导入与导出验证的相机包括 Panasonic S1RII / S9、Sony A7 IV 和 Nikon Z6 II。标定目录可查询 584 个机身 profile，具体文件仍受压缩模式、位深和适配规则限制。缺少适配时会提示暂不支持。
+**隐私与模型**　照片处理和推理均在本机完成，无需账号。只有主动下载外部模型时才需要应用联网。SegFormer 精细人脸分割仅供研究或评估，在「AI 模型管理」中默认关闭，其他人像调整仍可使用。[隐私说明](release/PRIVACY.md) · [模型与许可](THIRD_PARTY_NOTICES/Models.txt)
 
-正式 APK 是四 ABI 通用包，实际包含 `arm64-v8a`、`armeabi-v7a`、`x86` 和 `x86_64`，Android 会按设备自动选择对应 ABI。K40 使用 `arm64-v8a`；1.1.0 在 K40 和 ARM64 API 33 模拟器完成回归，其他 ABI 完成构建与打包验证，尚未完成同等设备运行验收。
+## 开发与反馈
 
-导出为 SDR sRGB；TIFF 为 8 位 RGB，不提供 16 位或 HDR 输出。153 项胶片与风格中有 7 项实验模型。
+[1.2.0 更新说明](docs/releases/1.2.0.md) · [历史版本](docs/releases) · [问题反馈](https://github.com/Macchen666816/CXO-FilmPack/issues) · [RAW 性能实验](docs/output-color-acceleration.md)
 
-## 1.2.0 更新
-
-[完整更新说明](docs/releases/1.2.0.md) · 九个模型已内置。SegFormer 精细人脸分割默认关闭，仅供研究或评估。[模型许可](THIRD_PARTY_NOTICES/Models.txt)
-
-## 1.1.0 更新
-
-- 新增持久图库、每图配方、照片多选与批量导出；支持复制、粘贴和同步编辑设置。
-- 曝光、色彩和曲线调整移到胶片之前；修复相机 RAW 白平衡放大时过早截平高光的问题。
-- 修复胶片强度 0 仍残留效果；普通图片、相机 RAW 和 Apple ProRAW 均使用各自无胶片底图。
-- 优化 RAW 调整预览，松手后的精确终帧与导出仍走完整计算。
-- 重构分组后处理面板，新增直方图与滑动切图；修复错误和耗时隐藏、颗粒配方粘贴、图库恢复和相册失败清理等问题。
-
-**验收**：前一阶段在 K40 完成 77 项完整回归、ARM64 模拟器 61 项及小屏手势 14 项补充检查。导出弹窗修复后的最终发布包通过 K40 **17 项专项**和小屏模拟器 **4 项**，lint 0 错误、56 警告；核心检查沿用前阶段结果。详见[更新说明](docs/releases/1.1.0.md)与[导出弹窗修复](docs/1.1.0-export-sheet-fix.md)。
-
-1.0.1 的 Apple ProRAW 与 DxO 色彩对照保留在 [历史技术记录](docs/1.0.1-Apple-ProRAW.md)，不作为 1.1.0 全部设置与照片的色彩一致性结论。
-
-## 构建与项目结构
-
-项目使用 Kotlin、Android NDK 和 CMake。推荐使用 Android Studio 自带 JBR，SDK / NDK 版本以 Gradle 配置为准。
-
-首次构建前，从 Release 下载 `native-grain8-v1.cxograinpack`，放到项目根目录的 `releases/` 下。该资源包不存入 Git。
-
-
-构建 stable 还需按[发布说明](release/README.md)准备模型和 ONNX Runtime。
-```sh
-# 日常开发，无需正式签名密钥
-./gradlew :app:assembleDebug
-
-# 核心验证
-./gradlew :core:check
-
-# 正式版：先配置自己的签名
-./gradlew :app:assembleStable
-```
-
-| 目录 | 内容 |
-| --- | --- |
-| `app` | 编辑界面、导入与保存、RAW / HEIC 桥接及原生代码 |
-| `core` | 胶片、RAW、颗粒、色彩管理与后处理算法 |
-| `android-adapter` | Android 图像与平台接口 |
-| `glass-catalog` | 玻璃界面组件 |
-| `docs` | 技术记录与演示图片 |
-
-正式版输出位于 `app/build/outputs/apk/stable/app-stable.apk`。签名配置见 [发布说明](release/README.md)；密钥与密码不随仓库提供。`stable` 是唯一正式发布线，`preview` / `publicBeta` 已归档。
-
-部分数值验证依赖开发机上的原版对照证据，克隆仓库后执行完整 `:core:check` 需要对应研究数据；应用构建不要求运行这些验证。
-
-[RAW 输出加速与性能实验](docs/output-color-acceleration.md)
+从 Release 下载 `native-grain8-v1.cxograinpack` 放入根目录的 `releases/`。日常调试可运行 `./gradlew :app:assembleDebug`。构建与正式版功能一致的安装包，请按[构建指南](release/README.md)准备九份 ONNX、ONNX Runtime 和自己的签名，再运行 `./gradlew :app:assembleStable`。部分核心对照测试需要仓库外的研究数据。
 
 ## 协议与致谢
 

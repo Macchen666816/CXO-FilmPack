@@ -1,0 +1,85 @@
+{
+  "version": "1.2.0 (36)",
+  "apk_sha256": "f1288b151a3d43d309603ae946f835969f89c959739681c725dab7761c16802a",
+  "device": "Pixel 7 Android emulator",
+  "capture": "ReadmeRawCaptureTest",
+  "screens": "P1176257.RW2 / Kodak Portra 400. Panels shown with depth and portrait disabled.",
+  "samples": "PhotoProcessor.decodePreview(uri, 1600), then render with rawUri, intensity 100, no grain, default post settings. Resized JPEG previews.",
+  "images": [
+    {
+      "file": "film.jpg",
+      "capture_png_sha256": "3f86197d017b7e1dc055c688d5d31332179d604f56e39dade74f3befbee3a967",
+      "sha256": "9a4896e82faf5594f0e266adcd085cb441f43b1e4823c89ffb7a109f25b82721"
+    },
+    {
+      "file": "depth.jpg",
+      "capture_png_sha256": "410127c72f706bccfb94ab4b80cb3f45295247b29c52557ffe0b1c28ba5127ae",
+      "sha256": "e166af4e2781e8cb3cb3fea00b5cda59baadb9759044cdb72f7a7aa1b240f91a"
+    },
+    {
+      "file": "portrait.jpg",
+      "capture_png_sha256": "8165988a5739c764925e745b67d830b38059217ea05c8e3fa3bb20a37613cae2",
+      "sha256": "bc1b1db956445dcf56b806fc3d6dbc527ec0d5238b02d05a32b2ea5b8a2ba3aa"
+    },
+    {
+      "file": "P1176257.RW2-original.jpg",
+      "capture_png_sha256": "d98b47ad525f3bc115bbfdd5597fecd24343768578d39d74d8cdf93bf05ba9cf",
+      "sha256": "e5b3a5a3e694583aa8dd1dd80583588ae94ec51929069e179d6cc32290b1a925"
+    },
+    {
+      "file": "P1176257.RW2-KodakPortra400.jpg",
+      "capture_png_sha256": "670a51466940d1eb02dea1fa618601e096c923a4785a90774403c9f28e3c1250",
+      "sha256": "14793d8226cebcc3e3574a9fbe4811c3e19c4c2d929961146f000cdb7e331c04"
+    },
+    {
+      "file": "P1176257.RW2-FujiVelvia50.jpg",
+      "capture_png_sha256": "2ba1435abc46d296a06df7bffca26daa722656e68f82c308f33ad1bbb2dc21fc",
+      "sha256": "bc14fc20c3d7b7840c35ffd49772da692f05167a795539a7e50822ec0b757821"
+    },
+    {
+      "file": "P1176257.RW2-KodakTriX400.jpg",
+      "capture_png_sha256": "eb88adba9fcce61cd8137b282324a51f8852c50f734fa156af3cac81028b9265",
+      "sha256": "06fc38b1a22911dbd1cfcebff02c663030c429f87d3755e8be09708c706a62a7"
+    },
+    {
+      "file": "DSC07319.ARW-original.jpg",
+      "capture_png_sha256": "982f71179052fbbec9b171dcf2756bf13317c794e930c1fdf5a8db20a21832ad",
+      "sha256": "d434c5b1b7f56c44661bd1c16ef1ff0e2709635abf1ddd0cf806296e9bc4904f"
+    },
+    {
+      "file": "DSC07319.ARW-KodakPortra400.jpg",
+      "capture_png_sha256": "7ab93e4fbdb4d1c21393008ac5bb823eb8a98d91528f8c3663931ee6de7c203a",
+      "sha256": "ae31bf4114a68f442d53b9586becbf9c51b6e8136cd67b1eb10a5b2bc9a82629"
+    },
+    {
+      "file": "DSC07319.ARW-FujiVelvia50.jpg",
+      "capture_png_sha256": "995440a079c3b09edc7a2e433331127e860461c0ad44df082577162942dae334",
+      "sha256": "2edb7b2530e58143729561886f49368bacb4052dbb1d1f4bd270d4fffb9d8e42"
+    },
+    {
+      "file": "DSC07319.ARW-KodakTriX400.jpg",
+      "capture_png_sha256": "78a2016793600f8831ace775116dbf53e525ae6c2775cc05309740b8ed410c52",
+      "sha256": "b9b3e15b881d74bff8b052297834fe02634dba16e807445a340ec3c68bb10d20"
+    },
+    {
+      "file": "DSC_3271.NEF-original.jpg",
+      "capture_png_sha256": "1e8218fad2684ed419318357360c59a1bad2bd53b21a7196bd49230e66b905e9",
+      "sha256": "ace841f24e7f16c25d47d2089b92f19424cbef2f4f493dc7d4220d593836e82b"
+    },
+    {
+      "file": "DSC_3271.NEF-KodakPortra400.jpg",
+      "capture_png_sha256": "b1db5aa77a05667dde87082cd52334da727675038b942e3b676905808d1eb57f",
+      "sha256": "0e030f43ebf0bb404a2f5bb2aa817886518b302e3b09bace95b8d6c776590efd"
+    },
+    {
+      "file": "DSC_3271.NEF-FujiVelvia50.jpg",
+      "capture_png_sha256": "65b47a59b2ff2d3b4be55e1a0cc98a15540b3d1cded9785a4a109ece93a5104a",
+      "sha256": "350021e975b87f6ff5801e189fa0fe8782f2f3e5f791d371909859757fb2b07a"
+    },
+    {
+      "file": "DSC_3271.NEF-KodakTriX400.jpg",
+      "capture_png_sha256": "26e7c1c7fefd1c11410c91fac232f5943eb23aece17eae30070ae938f45443f0",
+      "sha256": "3c3664d32ef24ffd3d3e43e40d10b6807d6ede9d466d56f5e95af907a8b520f3"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ class ReadmeRawCaptureTest : android.test.ActivityInstrumentationTestCase2<MainA
         val context = instrumentation.targetContext
         val out = File(context.getExternalFilesDir(null), "readme-raw").apply { mkdirs() }
         for (name in listOf("P1176257.RW2", "DSC_3271.NEF", "DSC07319.ARW")) {
-            val source = File(context.cacheDir, "readme-$name")
+            val source = File(context.cacheDir, "readme-input/$name").apply { parentFile!!.mkdirs() }
             ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(
                 "cat /data/local/tmp/$name")).use { input -> source.outputStream().use { input.copyTo(it) } }
             try {
@@ -26,14 +26,26 @@ class ReadmeRawCaptureTest : android.test.ActivityInstrumentationTestCase2<MainA
                             bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                         }
                         save(original, "original")
-                        for (token in listOf("KodakPortra400", "KodakEliteColor400")) {
+                        for (token in listOf("KodakPortra400", "FujiVelvia50", "KodakTriX400")) {
                             val result = engine.render(original, engine.films.single { it.token == token }, {}, { false }, rawUri = uri)
                             try { save(result, token) } finally { result.recycle() }
                         }
                     } finally { original.recycle() }
                 }
                 if (name == "P1176257.RW2") {
-                    instrumentation.runOnMainSync { editor.loadPhoto(Uri.fromFile(source)) }
+                    instrumentation.runOnMainSync {
+                        // Keep documentation fixtures and recipes out of the regular photo library.
+                        val store = PhotoLibraryStore(editor, File(editor.cacheDir, "readme-library"))
+                        MainActivity::class.java.getDeclaredField("libraryStore").apply { isAccessible = true }
+                            .set(editor, store)
+                        @Suppress("UNCHECKED_CAST")
+                        val photos = MainActivity::class.java.getDeclaredField("libraryPhotos")
+                            .apply { isAccessible = true }.get(editor) as MutableList<LibraryPhoto>
+                        photos.clear()
+                        val uri = Uri.fromFile(source)
+                        photos.add(store.createEntry(uri, PhotoRecipe(filmToken = "KodakPortra400")))
+                        editor.loadPhoto(uri)
+                    }
                     val deadline = SystemClock.elapsedRealtime() + 120_000
                     var ready = false
                     while (!ready && SystemClock.elapsedRealtime() < deadline) {
@@ -48,11 +60,18 @@ class ReadmeRawCaptureTest : android.test.ActivityInstrumentationTestCase2<MainA
                         MainActivity::class.java.getDeclaredMethod("setEditorDrawerExpanded", Boolean::class.javaPrimitiveType)
                             .apply { isAccessible = true }.invoke(editor, true)
                     }
-                    SystemClock.sleep(500)
-                    instrumentation.waitForIdleSync()
-                    val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-                    try { File(out, "workbench.png").outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) } }
-                    finally { screenshot.recycle() }
+                    for ((module, label) in listOf(0 to "film", 2 to "post", 3 to "depth", 4 to "portrait", 5 to "crop", 6 to "ai")) {
+                        if (module != 0) instrumentation.runOnMainSync {
+                            MainActivity::class.java.getDeclaredMethod("onEditorTabClicked", Int::class.javaPrimitiveType)
+                                .apply { isAccessible = true }.invoke(editor, module)
+                        }
+                        SystemClock.sleep(if (module == 0) 2500L else 800L)
+                        instrumentation.waitForIdleSync()
+                        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                        try {
+                            File(out, "$label.png").outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        } finally { screenshot.recycle() }
+                    }
                 }
             } finally { source.delete() }
         }

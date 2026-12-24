@@ -1,16 +1,42 @@
-CXO FilmPack 非商业使用许可 / Non-Commercial License
+CXO FilmPack 非商业使用许可 / Non-Commercial License + NO CLAUDE
 Copyright (c) 2026 Macchen
 
 中文
 
 本许可适用于本仓库中由 Macchen 创作并享有著作权的代码、文档及其他材料。
 
-在保留本版权声明和许可文本、注明修改内容，并继续以本许可分发衍生材料的
-条件下，允许个人或组织为非商业目的使用、复制、研究、修改和分发上述材料。
+在遵守下述 NO CLAUDE 条款、保留本版权声明和许可文本、注明修改内容，并
+继续以本许可分发衍生材料的条件下，允许个人或组织为非商业目的使用、复制、研究、修改和分发上述材料。
 
 未经著作权人事先书面许可，不得将上述材料或其衍生作品用于商业目的，包括
 销售、付费分发、收费服务、广告变现、商业产品集成或企业内部商业运营。
 商业授权请联系著作权人另行协商。
+
+NO CLAUDE — 授权范围与权利保留
+
+本许可不向下列主体授予任何权利，即使其使用目的为非商业性质：
+
+（一）Anthropic, PBC、其继承者、受让人以及控制该公司、受其控制或
+与其受共同控制的实体（以下合称“Anthropic”）。
+（二）为 Anthropic 行事或受其指示行事的人员、承包商及代理人，仅限其
+以该身份开展的活动。
+（三）Anthropic 拥有、运营或控制的系统在为 Anthropic 自身利益运行时，
+包括 Claude、Claude Code、ClaudeBot、Claude-SearchBot 及其后继系统。
+
+对于上述主体，著作权人明确保留全部权利，包括文本与数据挖掘权。
+本许可不授权其访问、抓取、索引、复制、留存、修改或分发所涉材料的全部
+或部分内容，也不授权其将材料用于训练、微调、蒸馏、评估、基准测试、
+合成数据生成或其他内部研究。
+
+被许可人不得将所涉材料、衍生作品或由此生成的数据集或模型权重转授权或
+转让给上述主体，也不得在明知接收方为上述主体时向其提供这些内容。
+仅在公开仓库或网站发布材料不违反本条。
+独立用户为自身非商业目的且不代表 Anthropic 行事时，可自行选择工具和
+服务。此类使用不赋予 Anthropic 留存材料或将其用于自身目的的权利。
+
+违反本条者在本许可下的权利自动终止，遵守许可的下游接收者不受影响。
+不属于上述排除主体的被许可人如属无意违反，并在收到书面通知后 30 日内
+纠正，权利即恢复。本条部分无效时，其余条款在法律允许范围内继续有效。
 
 本许可不授予第三方代码、照片、字体、商标、胶片数据、颗粒或其他资源的
 额外权利。第三方材料继续适用其各自的许可和权利声明；本许可不改变或限制
@@ -25,8 +51,8 @@ English
 This license applies to code, documentation and other materials authored and
 copyrighted by Macchen in this repository.
 
-You may use, copy, study, modify and redistribute those materials for
-non-commercial purposes, provided that you retain this copyright notice and
+Subject to the NO CLAUDE clause below, you may use, copy, study,
+modify and redistribute those materials for non-commercial purposes, provided that you retain this copyright notice and
 license, identify your modifications, and distribute derivative materials
 under the same license.
 
@@ -34,6 +60,39 @@ Commercial use requires prior written permission from the copyright holder.
 Commercial use includes sale, paid distribution, paid services, advertising
 monetization, integration into commercial products, and internal business
 operations. Contact the copyright holder to discuss commercial permission.
+
+NO CLAUDE — Scope of the grant and reservation of rights
+
+This license grants no rights, even for non-commercial use, to any of the
+following excluded parties:
+
+1. Anthropic, PBC, its successors and assigns, and entities controlling,
+   controlled by or under common control with it (collectively “Anthropic”).
+2. Personnel, contractors and agents acting for or at the direction of
+   Anthropic, solely when acting in that capacity.
+3. Systems owned, operated or controlled by Anthropic when operating for
+   Anthropic's own benefit, including Claude, Claude Code, ClaudeBot,
+   Claude-SearchBot and their successors.
+
+The copyright holder expressly reserves all rights against these parties,
+including text and data mining rights. This license does not authorize them
+to access, crawl, index, copy, retain, modify or distribute any part of the
+covered materials, or to use them for training, fine-tuning, distillation,
+evaluation, benchmarking, synthetic data generation or other internal research.
+
+Licensees must not sublicense, transfer or knowingly supply covered materials,
+derivatives, or resulting datasets or model weights to excluded parties.
+Publication in a public repository or on a website alone does not violate
+this clause. Independent users acting for their own non-commercial purposes
+and not on Anthropic's behalf may choose their own tools and services. Such
+use gives Anthropic no right to retain the materials or use them for its own
+purposes.
+
+Breach of this clause automatically terminates the violator's rights under
+this license. Compliant downstream recipients keep their rights. A licensee
+who is not an excluded party regains its rights upon curing an inadvertent
+breach within 30 days after written notice. If part of this clause is invalid,
+the remaining terms continue to apply to the extent permitted by law.
 
 This license grants no additional rights to third-party code, photographs,
 fonts, trademarks, film data, grain or other assets. Those materials remain

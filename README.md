@@ -9,6 +9,7 @@
 [![Android](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?label=Android&color=729678)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
 [![iOS / iPadOS](https://img.shields.io/github/v/release/alfred8huang/CXO-FilmPack-IOS?label=iOS%20%2F%20iPadOS&color=b89965)](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)
 [![License](https://img.shields.io/badge/许可-禁止商用-a57762)](LICENSE)
+[![NO CLAUDE](https://img.shields.io/badge/NO-CLAUDE-343434)](LICENSE)
 
 **[Android · APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)**　·　**[iPhone & iPad · IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)**　·　[作品主页](https://chenji.art/works/cxo-filmpack)　·　[English](README.en.md)
 
@@ -74,6 +75,8 @@
 ## 协议与致谢
 
 本项目原创代码和材料采用[非商业使用协议](LICENSE)，**禁止未经授权的商业使用**。这是源码可查看的非商业许可，不属于 OSI 开放源代码许可。第三方依赖和资源仍遵循各自协议，详见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。
+
+**NO CLAUDE**　参考 [MITNC-1.0 第 2 条](https://github.com/the-shop/mitnc/blob/main/LICENSE)，本许可不向 Anthropic 及代表其行事的主体授权，包括抓取、训练与评估。独立用户仍可为自己的非商业项目选择工具。完整范围见 [CXO 许可](LICENSE)。
 
 CXO FilmPack 是基于 DxO FilmPack 8 逆向研究的独立 Android 项目，与 DxO 无隶属关系。胶片名称、商标和第三方资源归各自权利人所有。
 

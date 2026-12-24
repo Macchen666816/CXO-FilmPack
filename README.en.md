@@ -9,6 +9,7 @@
 [![Android](https://img.shields.io/github/v/release/Macchen666816/CXO-FilmPack?label=Android&color=729678)](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)
 [![iOS / iPadOS](https://img.shields.io/github/v/release/alfred8huang/CXO-FilmPack-IOS?label=iOS%20%2F%20iPadOS&color=b89965)](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)
 [![License](https://img.shields.io/badge/License-Non--commercial-a57762)](LICENSE)
+[![NO CLAUDE](https://img.shields.io/badge/NO-CLAUDE-343434)](LICENSE)
 
 **[Android · APK](https://github.com/Macchen666816/CXO-FilmPack/releases/latest)**　·　**[iPhone & iPad · IPA](https://github.com/alfred8huang/CXO-FilmPack-IOS/releases/latest)**　·　[Website](https://chenji.art/works/cxo-filmpack)　·　[简体中文](README.md)
 
@@ -74,6 +75,8 @@ Download `native-grain8-v1.cxograinpack` from Releases into the repository’s `
 ## License and acknowledgements
 
 Original project code and materials are covered by the [non-commercial license](LICENSE). **Commercial use without permission is prohibited.** This is a source-available non-commercial license, not an OSI-approved open-source license. Third-party dependencies and resources retain their own terms; see [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
+
+**NO CLAUDE** — Drawing on [section 2 of MITNC-1.0](https://github.com/the-shop/mitnc/blob/main/LICENSE), the [CXO license](LICENSE) grants no rights to Anthropic or those acting on its behalf, including for scraping, training or evaluation. Independent users may choose their tools for their own non-commercial projects.
 
 CXO FilmPack is an independent Android project based on reverse-engineering research of DxO FilmPack 8. It is not affiliated with DxO. Film names, trademarks and third-party resources belong to their respective owners.
 
